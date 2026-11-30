@@ -109,7 +109,7 @@ impl App {
         let Some((first, cut)) = self.terminal.tab().map(TermTab::viewport) else {
             return (0, top);
         };
-        let scale = (self.frame.renderer.as_ref()).map_or(1.0, winc_render::Renderer::scale_factor);
+        let scale = (self.frame.renderer.as_ref()).map_or(1.0, cpui_render::Renderer::scale);
         let y = top - cut * self.fonts.terminal_line_height;
         (first, (y * scale).round() / scale)
     }
@@ -154,7 +154,7 @@ impl App {
         };
         match Client::start(&path, wake) {
             Ok(client) => {
-                client.send(&ToHelper::Theme(theme_colors(self.palette)));
+                client.send(&ToHelper::Theme(theme_colors(&self.palette)));
                 self.terminal.client = Some(client);
                 self.terminal.error = None;
             }
@@ -399,7 +399,7 @@ impl App {
     /// 主题变了：告诉辅助进程，程序再来问颜色时答新的。
     pub(crate) fn terminal_theme_changed(&mut self) {
         if let Some(client) = &self.terminal.client {
-            client.send(&ToHelper::Theme(theme_colors(self.palette)));
+            client.send(&ToHelper::Theme(theme_colors(&self.palette)));
         }
     }
 
@@ -417,7 +417,7 @@ impl App {
             .frame
             .renderer
             .as_ref()
-            .map_or(1.0, winc_render::Renderer::scale_factor);
+            .map_or(1.0, cpui_render::Renderer::scale);
         Size {
             cols: cols.min(f32::from(u16::MAX)) as u16,
             rows: rows.min(f32::from(u16::MAX)) as u16,
@@ -650,6 +650,7 @@ impl App {
                 tab.slack = slack;
                 tab.name = names.get(i).cloned().unwrap_or_default();
                 tab.shell = chosen;
+                tab.remote_target = host;
                 // shell 报告当前目录之前先记下启动目录：此时重启标签或保存现场仍回到这里，
                 // 远端的终端不会因目录为空而换成本机的 shell。
                 tab.cwd = dir;
@@ -1031,6 +1032,12 @@ impl App {
                     };
                     self.terminal_alert(id, Some(message));
                 }
+                Event::Open {
+                    path,
+                    directory,
+                    line,
+                    col,
+                } => self.terminal_open(id, &path, directory, line, col),
                 // 命令边界由辅助进程切成块再发（`Blocks`）。
                 Event::Command(_) => {}
             },
@@ -1235,12 +1242,18 @@ pub(super) fn launch(
     integration: Integration,
 ) -> Launch {
     if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
+        use winc_backend::remote::{Host, Shell};
+        // 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：`shell` 是检测到的整条启动命令。
+        let host = winc_backend::remote::host(&at.target);
+        if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) = host {
+            return windows_launch(&at, login, shell);
+        }
         let ready = crate::app::remote::shell_ready(&at.target);
         // 只接受那台主机上的绝对路径（由调用方按检测到的 shell 确认）；本机的命令不适用。
         let shell = shell
             .and_then(super::shells::program_path)
             .filter(|path| path.starts_with('/'));
-        return remote_launch(&at, integration, ready, shell.as_deref());
+        return remote_launch(&at, integration, ready, shell.as_deref(), host);
     }
     // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
     let cwd = if windows && cwd.first() == Some(&b'/') {
@@ -1292,18 +1305,96 @@ fn remote_launch(
     integration: Integration,
     ready: bool,
     shell: Option<&str>,
+    host: Option<winc_backend::remote::Host>,
 ) -> Launch {
+    use winc_backend::remote::Host;
+
     // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
     // `winc_pty::scripts`），否则直接启动登录 shell。`shell` 是那台主机上的路径，由调用方
     // 确认过在那台主机上存在。
     let start = match (integration, shell) {
         (Integration::On { prompt, python }, _) if ready => {
-            winc_pty::scripts::remote_command(prompt, python, shell)
+            winc_pty::scripts::remote_command(prompt, python, shell, host == Some(Host::Unix))
         }
         (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
         (_, None) => "exec $SHELL -l".to_owned(),
     };
-    let dir = String::from_utf8_lossy(&at.path).replace('\'', r"'\''");
+    // Windows 主机上用 Git Bash 等登录时，目录写成 `C:/…`：那里的 `cd` 接受这种写法。
+    let dir = host
+        .is_some_and(Host::is_windows)
+        .then(|| winc_backend::host_path::windows_text(&at.path))
+        .flatten()
+        .unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned());
+    let dir = dir.replace('\'', r"'\''");
+    let mut args = terminal_ssh_args(at);
+    args.push(format!("cd '{dir}' && {start}"));
+    Launch {
+        program: Some(b"ssh".to_vec()),
+        args: args.into_iter().map(String::into_bytes).collect(),
+        login: false,
+        cwd: Vec::new(),
+    }
+}
+
+/// 返回在登录 shell 为 `login` 的 Windows 主机上的目录 `at` 新建终端时的启动方式。
+///
+/// `command` 是检测到的 shell 的启动命令（见 `shells::remote_windows_shells`），没有时启动登录
+/// shell 本身。远端的命令由登录 shell 解释：cmd 用 `cd /d` 进入目录、`&&` 连接，PowerShell 用
+/// `Set-Location` 和调用运算符 `&`；含空格的程序路径在两者中加不同的引号。
+fn windows_launch(
+    at: &winc_backend::Location,
+    login: winc_backend::remote::Shell,
+    command: Option<&str>,
+) -> Launch {
+    use winc_backend::remote::Shell;
+
+    let words = match command {
+        Some(command) => super::shells::command_words(command),
+        None if login == Shell::Cmd => vec!["cmd.exe".to_owned()],
+        None => vec!["powershell.exe".to_owned(), "-NoLogo".to_owned()],
+    };
+    let dir = winc_backend::host_path::windows_text(&at.path).map(|dir| dir.replace('/', "\\"));
+    let line = if login == Shell::Cmd {
+        let quote = |word: &str| match word.contains([' ', '&', '^', '(', ')']) {
+            true => format!("\"{word}\""),
+            false => word.to_owned(),
+        };
+        let run = words
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match dir {
+            Some(dir) => format!("cd /d \"{dir}\" && {run}"),
+            None => run,
+        }
+    } else {
+        let quote = |word: &str| format!("'{}'", word.replace('\'', "''"));
+        let run = words
+            .iter()
+            .map(|word| quote(word))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match dir {
+            Some(dir) => format!("Set-Location -LiteralPath {}; & {run}", quote(&dir)),
+            None => format!("& {run}"),
+        }
+    };
+    let mut args = terminal_ssh_args(at);
+    args.push(line);
+    Launch {
+        program: Some(b"ssh".to_vec()),
+        args: args.into_iter().map(String::into_bytes).collect(),
+        login: false,
+        cwd: Vec::new(),
+    }
+}
+
+/// 返回为远端主机上的终端运行 `ssh` 的参数，最后是主机名和 `--`，其后接远端的命令。
+///
+/// 编辑器的连接可以复用时经它开会话；为该主机指定了密钥文件时用同一个；`RemoteCommand=none` 使
+/// 配置中的登录命令不与这里的命令冲突。
+fn terminal_ssh_args(at: &winc_backend::Location) -> Vec<String> {
     let mut args: Vec<String> = ["-t", "-o", "RemoteCommand=none"].map(str::to_owned).into();
     // 编辑器的连接可以复用时经它开会话，不再握手和认证；用不上时 `ssh` 自行单独登录。
     if let Some(options) = winc_backend::remote::shared(&at.target) {
@@ -1316,17 +1407,8 @@ fn remote_launch(
     if let Some(port) = at.target.port() {
         args.extend(["-p".to_owned(), port.to_string()]);
     }
-    args.extend([
-        at.target.host().into_owned(),
-        "--".to_owned(),
-        format!("cd '{dir}' && {start}"),
-    ]);
-    Launch {
-        program: Some(b"ssh".to_vec()),
-        args: args.into_iter().map(String::into_bytes).collect(),
-        login: false,
-        cwd: Vec::new(),
-    }
+    args.extend([at.target.host().into_owned(), "--".to_owned()]);
+    args
 }
 
 /// 返回给终端的环境变量；`prompt`、`python` 为假时分别加上 `WINC_PROMPT=0`、`WINC_PYTHON=0`，
@@ -1396,10 +1478,14 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     }
 }
 
-/// 消息是关于哪个终端的；握手没有终端。
+/// 消息需要换到哪个终端所在的栏；打开请求在窗口层处理，不切换终端栏。
 fn message_tab(message: &FromHelper) -> Option<u16> {
     match message {
-        FromHelper::Hello { .. } => None,
+        FromHelper::Hello { .. }
+        | FromHelper::Event {
+            event: Event::Open { .. },
+            ..
+        } => None,
         FromHelper::Frame { tab, .. }
         | FromHelper::History { tab, .. }
         | FromHelper::Event { tab, .. }
