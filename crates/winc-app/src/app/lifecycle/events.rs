@@ -3,7 +3,8 @@
 use winc_config::WindowFrame;
 
 use super::placement::{
-    DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, place, screens, window_position,
+    DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, place, place_default, screens,
+    window_position,
 };
 use super::*;
 
@@ -47,9 +48,9 @@ impl ApplicationHandler<UserEvent> for App {
             })
         });
         let frame = cascade.or(saved);
-        let placed = frame.map(|frame| place(&frame, &screens(event_loop)));
-        let (width, height) =
-            placed.map_or((DEFAULT_WIDTH, DEFAULT_HEIGHT), |p| (p.width, p.height));
+        let screens = screens(event_loop);
+        let placed = frame.map_or_else(|| place_default(&screens), |f| place(&f, &screens));
+        let (width, height) = (placed.width, placed.height);
         // 建窗口之前能定下的外观；X11、Wayland 上总能定下。
         let theme = forced_theme(&self.theme_choice).or_else(|| self.system_theme());
         let mut attributes = Window::default_attributes()
@@ -58,7 +59,7 @@ impl ApplicationHandler<UserEvent> for App {
             .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
             .with_theme(theme)
             .with_visible(false);
-        if let (Some(frame), Some(placed)) = (frame, placed) {
+        if let Some(frame) = frame {
             // Windows 上窗口在遮蔽之后最大化（见下文 `show_cloaked`）。
             attributes = attributes.with_maximized(frame.maximized && cfg!(not(windows)));
             if let Some(at) = placed.position {
@@ -69,11 +70,9 @@ impl ApplicationHandler<UserEvent> for App {
         // 由应用绘制标题栏时不使用系统的边框和标题栏（见 `App::sync_title_bar`）。
         self.sync_title_bar();
         attributes = attributes.with_decorations(!self.window.controls);
-        // Windows 上去除系统边框的窗口默认没有阴影，与其他窗口重叠时无法区分边界。
         #[cfg(windows)]
         {
             use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            attributes = attributes.with_undecorated_shadow(true);
             // 图标由构建脚本嵌入可执行文件；窗口类没有默认图标，需要在此处指定。
             if let Ok(icon) = winit::window::Icon::from_resource(1, None) {
                 attributes = attributes
@@ -87,7 +86,15 @@ impl ApplicationHandler<UserEvent> for App {
         {
             use winit::platform::startup_notify::WindowAttributesExtStartupNotify;
             use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::ActiveEventLoopExtX11;
             attributes = attributes.with_name("winc", "winc");
+            // X11 的停靠栏找不到桌面项（AppImage 不安装桌面项）时显示窗口自身的图标。Wayland 上
+            // 图标只由桌面项按 app_id 提供，不设置，也就不必解码。
+            if event_loop.is_x11()
+                && let Some(icon) = super::window_icon::window_icon()
+            {
+                attributes = attributes.with_window_icon(Some(icon));
+            }
             // 激活令牌：Wayland 上新窗口凭该令牌切换到前台，X11 上凭该令牌结束启动通知。
             if let Some(token) = self.opening.activation.take() {
                 attributes = attributes.with_activation_token(token);
@@ -124,10 +131,15 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(windows)]
         {
             self.touch.window_input = crate::windows::WindowInput::new(&window);
-            let maximized = frame.is_some_and(|frame| frame.maximized);
-            self.window.cloaked = crate::windows::show_cloaked(&window, maximized);
             // 同时把窗口的圆角偏好设为圆角：标题栏由应用绘制时，系统默认不一定绘制圆角。
             self.window.corners_supported = crate::windows::request_round_corners(&window);
+            crate::windows::keep_shadow(
+                &window,
+                self.window.corners_supported,
+                self.window.controls,
+            );
+            let maximized = frame.is_some_and(|frame| frame.maximized);
+            self.window.cloaked = crate::windows::show_cloaked(&window, maximized);
         }
 
         // 窗口初始即为最大化时无法测量还原后的大小，先使用记录的大小。
@@ -462,6 +474,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::HoveredFile(_) => self.hover_file(),
             WindowEvent::HoveredFileCancelled => self.end_file_hover(),
             WindowEvent::DroppedFile(path) => self.drop_file(&path),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            WindowEvent::ActivationTokenDone { serial, token } => {
+                self.activation_token_done(serial, token);
+            }
             _ => {}
         }
     }
@@ -493,6 +509,7 @@ impl App {
             self.withdraw_selection();
             // Vim 的历史与大写标记随之写入状态文件，进程意外中止时不丢失本次运行的内容。
             self.vim_persist();
+            self.hand_tree_drag_out();
             self.drop_drags();
         }
 
@@ -516,8 +533,9 @@ impl App {
     /// 提示框由窗口自行绘制时，选中按钮的事件同样直接交给此处。
     pub(in crate::app) fn handle_event(&mut self, event: UserEvent) {
         match event {
-            UserEvent::Pick(kind) => self.pick(kind),
+            UserEvent::ThemeImportReady => self.finish_theme_import(),
             UserEvent::Picked(kind, path) => self.on_picked(kind, path),
+            UserEvent::BrowserOpened(result, dirty) => self.browser_opened(result, dirty),
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::PickFailed(kind, error) => self.pick_failed(kind, error.as_deref()),
             UserEvent::Searched => self.poll_global(),
@@ -562,6 +580,7 @@ impl App {
             | UserEvent::TabsPrepared
             | UserEvent::Saved
             | UserEvent::Loaded
+            | UserEvent::HexCopied
             | UserEvent::Counted
             | UserEvent::BackedUp
             | UserEvent::Replaced
@@ -569,6 +588,7 @@ impl App {
             | UserEvent::Compared
             | UserEvent::FilesCompared) => self.finished(done),
             UserEvent::Rediffed => self.poll_rediffs(),
+            UserEvent::HexFetched => self.request_redraw(),
             UserEvent::Outline => self.poll_outline(),
             UserEvent::GitRollback(paths, to) => self.git_rollback(paths, to),
             UserEvent::GitSkip => {
@@ -583,6 +603,7 @@ impl App {
             UserEvent::GitPushConfirmed(intent, never) => self.push_confirmed(intent, never),
             UserEvent::GitShowLog => self.git_show_log(),
             UserEvent::GitOutput => self.refresh_git_output(),
+            UserEvent::GitProgress => self.clone_progressed(),
             UserEvent::GitCommitAndPush => self.git_commit_and_push(),
             UserEvent::GitCommitAndSync => self.git_commit_and_sync(),
             UserEvent::GitUndoCommit => self.undo_last_commit(),
@@ -601,14 +622,13 @@ impl App {
             UserEvent::TerminalPaste(id, text) => self.confirmed_terminal_paste(id, text),
             UserEvent::TerminalUploaded(id, result) => self.terminal_uploaded(id, result),
             UserEvent::TerminalImageSaved(id, result) => self.terminal_image_saved(id, result),
-            UserEvent::TerminalQuit(ok) => {
-                if let Some(request) = self.closing.confirming.take()
-                    && ok
-                {
-                    self.request_close(request);
-                }
-            }
+            UserEvent::TerminalQuit(ok) => match self.closing.confirming.take() {
+                Some(request) if ok => self.request_close(request),
+                Some(CloseRequest::Quit) => super::closing::quit_abandoned(),
+                _ => {}
+            },
             UserEvent::CloseConfirmed(ok) => self.close_confirmed(ok),
+            UserEvent::ClearRecent => self.clear_recent(),
             UserEvent::StateStored(request, state) => self.state_stored(request, *state),
             UserEvent::LatexRc(approved) => {
                 let (doc, dir, text) = *approved;
@@ -640,7 +660,7 @@ impl App {
             | UserEvent::UpdateTick
             | UserEvent::UpdateState(_)
             | UserEvent::SystemThemeChanged(_)
-            | UserEvent::ThemesLoaded(_) => {}
+            | UserEvent::ThemesLoaded(..) => {}
             UserEvent::Move(paths, dir, never_ask) => self.confirm_move(&paths, &dir, never_ask),
             UserEvent::OpenFolderIn(path, new_window, never_ask) => {
                 self.open_folder_in(&path, new_window, never_ask);
@@ -711,7 +731,12 @@ impl App {
                     self.run_menu_command(command);
                 }
             }
+            #[cfg(target_os = "macos")]
+            UserEvent::CommandMenu(tag) => self.run_command_menu(tag),
+            #[cfg(not(target_os = "macos"))]
+            UserEvent::CommandMenu(_) => {}
             UserEvent::Delete(paths, permanent) => self.delete_entries(&paths, permanent),
+            UserEvent::DeleteTheme(path) => self.delete_theme(&path),
             UserEvent::Formatted => self.poll_formatting(),
             UserEvent::HttpDone => self.poll_http(),
             UserEvent::ToolChoice(answer) => self.answer_tool_choice(*answer),
@@ -719,6 +744,7 @@ impl App {
                 self.answer_git_trust(&root, fingerprint, trusted);
             }
             UserEvent::FormatterReady => self.formatter_ready(),
+            UserEvent::ToolsProbed => self.tools_probed(),
             UserEvent::StdinRead => self.poll_stdin(),
             UserEvent::ReopenEncoding(id, encoding) => self.reopen_with_encoding(id, encoding),
             UserEvent::ShowHex(id) => self.show_hex_now(id),

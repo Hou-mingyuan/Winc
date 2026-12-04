@@ -1,5 +1,5 @@
-//! 标签栏的测试：宽度与横向滚动、拖动调整顺序、多选与关闭，图片和 SVG 的预览标签，以及
-//! 网页的「在浏览器中打开」按钮。
+//! 标签栏的测试：按序号与最近使用切换、拖动调整顺序、把未命名文档拖到文件树上另存、多选与关闭、
+//! 双击关闭，以及图片和 SVG 的预览标签。
 
 use super::*;
 
@@ -205,6 +205,36 @@ fn switching_apps_mid_drag_drops_the_tab() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 未命名文档的标签拖到文件树中的目录上松开：在该目录中插入填好名字的输入行，确认后文档保存为
+/// 该目录中的新文件，仍是原来的标签。
+#[test]
+fn dropping_an_untitled_tab_on_a_folder_saves_it_there() {
+    let dir = search_folder("tabs-save-drop");
+    let mut app = app_with(&dir, false);
+    app.new_file();
+    app.run(winc_editor::Command::Insert("draft".into()));
+    let id = app.editor.active().unwrap().id;
+    paint(&mut app);
+    let (x, y) = tab_point(&app, 0);
+    app.on_mouse_move(x, y);
+    app.on_mouse_down(MouseButton::Left);
+    let (x, y) = tree_row_center(&app, 0);
+    app.on_mouse_move(x, y);
+    app.on_mouse_up(MouseButton::Left);
+    let src = dir.join("src");
+    let input = app.panels.name_input.as_ref().unwrap();
+    assert_eq!((&input.dir, input.field.text()), (&src, "untitled.txt"));
+
+    app.submit_name_input();
+    let path = src.join("untitled.txt");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+    let doc = app.editor.document(id).unwrap();
+    assert_eq!(doc.path.as_deref(), Some(path.as_path()));
+    assert!(!doc.is_dirty());
+    assert_eq!(app.editor.tab_count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn images_open_as_previews_decoded_in_the_background() {
     let dir = sample_folder("image-preview");
@@ -230,11 +260,14 @@ fn images_open_as_previews_decoded_in_the_background() {
     assert!(doc.readonly);
     app.run_action(crate::keymap::Action::Find);
     assert!(!app.bars.find.open);
-    // 小图按原大小显示，占 8 个逻辑像素；显示大小不小于解码后的像素，直接绘制，不另存位图。
+    // 小图按原大小显示，占 8 个逻辑像素；屏幕按 2 倍缩放，放大后按双线性插值缓存。
     let (picture, area) = app.shown_picture().unwrap();
     let rect = app.preview.picture_view.rect(picture, area).unwrap();
     assert_eq!((rect.w, rect.h), (8.0, 8.0));
-    assert!(app.preview.picture_cache.is_none());
+    assert_eq!(
+        app.preview.picture_cache.as_ref().unwrap().width(),
+        (8.0 * SCALE) as u32
+    );
 
     // 其他程序替换了图片文件：重新解码。
     std::fs::write(&path, image_bytes_16()).unwrap();
@@ -250,6 +283,7 @@ fn images_open_as_previews_decoded_in_the_background() {
         paths: vec![root.join("red.jpg")],
         rescan: false,
         git: false,
+        repository: false,
     });
     app.wait_for_images();
     let picture = app.editor.active().unwrap().picture().unwrap();
@@ -402,7 +436,7 @@ fn image_bytes_16() -> Vec<u8> {
 }
 
 #[test]
-fn close_tab_key_closes_the_window_once_no_tab_is_left_without_quitting() {
+fn close_tab_key_closes_the_window_once_no_tab_is_left() {
     use crate::app::snapshot::editor::navigation::press;
     use crate::keymap::KeyCode::Char;
 
@@ -424,162 +458,68 @@ fn close_tab_key_closes_the_window_once_no_tab_is_left_without_quitting() {
     app.run_action(crate::keymap::Action::CloseTab);
     assert!(!app.window.hidden && !app.closing.quit_requested);
 
-    // 没有标签时再按一次：macOS 上关闭窗口，应用不退出（留在程序坞中）；其他系统上什么也不做。
+    // 没有标签时再按一次：关闭窗口（#850）。macOS 上应用不退出（留在程序坞中）；其他系统上关的是
+    // 最后一个窗口，应用退出。
     close(&mut app);
-    assert_eq!(app.window.hidden, cfg!(target_os = "macos"));
-    assert!(!app.closing.quit_requested);
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(app.window.hidden, macos);
+    assert_eq!(app.closing.quit_requested, !macos);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：关闭中间一个标签、内容淡出到一半时（`tab-close-light`、`tab-close-dark`）。
-///
-/// 此时宽度尚未开始收起，右侧的标签仍在原位。
+/// 打开「自动关闭空窗口」后，没有打开目录的窗口关掉最后一个标签即关闭；打开了目录的窗口仍回到
+/// 开始页。
 #[test]
-#[ignore = "截图，手动运行"]
-fn shoot_tab_close() {
-    use crate::app::animation::{Clock, EXIT_FADE};
+fn closing_the_last_tab_closes_a_window_without_a_folder_once_enabled() {
+    let dir = search_folder("close-when-empty");
+    let mut app = app_with(&dir.join("Cargo.toml"), false);
+    app.config.close_when_empty = Some(true);
+    app.run_action(crate::keymap::Action::CloseTab);
+    assert!(app.editor.documents.is_empty());
+    assert!(!app.window.hidden && !app.closing.quit_requested);
 
-    for (tag, dark) in [("light", false), ("dark", true)] {
-        let dir = search_folder(&format!("tab-close-{tag}"));
-        let mut app = app_with(&dir.join("src/main.rs"), dark);
-        app.open_path(&dir.join("a.txt"));
-        app.open_path(&dir.join("Cargo.toml"));
-        app.activate_tab(1);
-        paint(&mut app);
-        app.animate_tab_close_with(1, Clock::frozen(EXIT_FADE / 2, EXIT_FADE));
-        app.editor.close(1);
-        shoot(&mut app, &format!("tab-close-{tag}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    let mut app = blank_app(false);
+    app.settings_toggle(Setting::CloseWhenEmpty);
+    app.open_path(&dir.join("Cargo.toml"));
+    app.run_action(crate::keymap::Action::CloseTab);
+    let macos = cfg!(target_os = "macos");
+    assert_eq!(app.window.hidden, macos);
+    assert_eq!(app.closing.quit_requested, !macos);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 回归：标签栏放不下全部标签时，新打开的标签展开完成后整个位于可见范围内，而不是只露出展开
-/// 之初的窄条。
+/// 打开「双击关闭标签页」后，双击标签将其关闭；两次按下之间该位置换成了另一个标签、按着修饰键
+/// 双击时都不关闭。
 #[test]
-fn a_newly_opened_tab_is_scrolled_into_view_once_it_has_grown() {
-    use crate::app::animation::{Clock, TAB_SLIDE};
-
-    let dir = sample_folder("tab-open-reveal");
+fn double_clicking_a_tab_closes_it_once_enabled() {
+    let dir = sample_folder("tabs-double-click-close");
     let mut app = app_with(&dir, false);
-    for i in 0..24 {
-        let path = dir.join(format!("file-with-a-long-name-{i}.txt"));
-        std::fs::write(&path, "x\n").unwrap();
-        app.open_path(&path);
+    for name in ["src/main.rs", "short.rs", "a.txt"] {
+        app.open_path(&dir.join(name));
     }
+    app.settings_toggle(Setting::CloseTabOnDoubleClick);
     paint(&mut app);
-    assert!(app.tabs.max_scroll() > 0.0);
+    let at = tab_point(&app, 1);
 
-    // 展开之初的一帧：标签只有窄条，此时滚动到的位置不足以显示完整的标签。
-    app.open_path(&dir.join("a.txt"));
-    let id = app.editor.active().unwrap().id;
-    let index = app.editor.active.unwrap();
-    assert_eq!(index, app.editor.documents.len() - 1);
-    let start = Clock::frozen(TAB_SLIDE / 20, TAB_SLIDE);
-    app.tabs.opening.push((id, start));
+    click(&mut app, at);
+    app.editor.move_document(1, 2);
     paint(&mut app);
-    let narrow = app.tabs.scroll;
+    click(&mut app, at);
+    assert_eq!(names(&app), ["main.rs", "a.txt", "short.rs"]);
 
-    // 展开完成后的一帧：滚动位置跟到标签的右边缘，标签完整可见。
-    app.tabs.opening.clear();
-    paint(&mut app);
-    let left: f32 = app.tabs.widths[..index].iter().map(|w| w + TAB_GAP).sum();
-    let right = left + app.tabs.widths[index];
-    assert!(app.tabs.scroll > narrow);
-    assert!(left >= app.tabs.scroll, "{left} {}", app.tabs.scroll);
-    assert!(right <= app.tabs.scroll + app.tabs.view.w + 0.5, "{right}");
-    assert_eq!(app.tabs.revealed, Some(id));
+    app.pointer.last_click = None;
+    app.pointer.modifiers = command_modifiers();
+    click(&mut app, at);
+    click(&mut app, at);
+    assert_eq!(names(&app).len(), 3);
 
-    // 展开完成后不再自动滚动：手动滚动的位置保持不变。
-    app.tabs.scroll = 0.0;
-    paint(&mut app);
-    assert_eq!(app.tabs.scroll, 0.0);
+    app.pointer.last_click = None;
+    app.pointer.modifiers = Default::default();
+    click(&mut app, at);
+    click(&mut app, at);
+    assert_eq!(names(&app), ["main.rs", "short.rs"]);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：新打开的标签长到三分之一（`tab-open-light`、`tab-open-dark`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_tab_open() {
-    use crate::app::animation::{Clock, TAB_SLIDE};
-
-    for (tag, dark) in [("light", false), ("dark", true)] {
-        let dir = search_folder(&format!("tab-open-{tag}"));
-        let mut app = app_with(&dir.join("src/main.rs"), dark);
-        app.open_path(&dir.join("Cargo.toml"));
-        app.activate_tab(0);
-        app.open_path(&dir.join("a.txt"));
-        paint(&mut app);
-        let id = app.editor.active().unwrap().id;
-        app.tabs
-            .opening
-            .push((id, Clock::frozen(TAB_SLIDE / 3, TAB_SLIDE)));
-        shoot(&mut app, &format!("tab-open-{tag}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// 截图：SVG 的源代码，标签栏右端是预览按钮，鼠标停在上面。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_preview_button() {
-    for dark in [false, true] {
-        let name = if dark {
-            "preview-button-dark"
-        } else {
-            "preview-button-light"
-        };
-        let dir = sample_folder(name);
-        let path = dir.join("dot.svg");
-        std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="red"/></svg>"#).unwrap();
-        let mut app = app_with(&path, dark);
-        paint(&mut app);
-        let b = app.layout.preview;
-        app.on_mouse_move(b.x + 4.0, b.y + 4.0);
-        shoot(&mut app, name);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// 把三段切换的动画固定在出现（`on`）或消失途中的 `at` 处。
-///
-/// 测试中没有窗口，`track_modules` 不播放动画，因此直接设置冻结的时钟。
-fn freeze_preview_buttons(app: &mut App, on: bool, at: std::time::Duration) {
-    use crate::app::animation::{Clock, EXIT_FADE, MODULE_FADE};
-    // 消失时宽度在内容淡出结束后才开始收起，`at` 从收起开始计时。
-    let at = if on { at } else { at + EXIT_FADE };
-    let fx = &mut app.motion.module_fx.preview;
-    fx.track(!on, None);
-    fx.track(on, Some(Clock::frozen(at, MODULE_FADE)));
-}
-
-/// 打开一个文本文件和一个 SVG 文件，SVG 文件为当前文档。
-fn svg_and_text(name: &str, dark: bool) -> (App, std::path::PathBuf) {
-    let dir = sample_folder(name);
-    let path = dir.join("dot.svg");
-    std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="red"/></svg>"#).unwrap();
-    let mut app = app_with(&dir.join("a.txt"), dark);
-    app.open_path(&path);
-    paint(&mut app);
-    (app, dir)
-}
-
-/// 截取三段切换收窄、展开到三分之一时的画面（`preview-fade-out-*`、`preview-fade-in-*`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_preview_buttons_fading() {
-    use crate::app::animation::MODULE_FADE;
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let (mut app, dir) = svg_and_text(&format!("preview-fade-{theme}"), dark);
-        app.open_path(&dir.join("a.txt"));
-        freeze_preview_buttons(&mut app, false, MODULE_FADE / 3);
-        shoot(&mut app, &format!("preview-fade-out-{theme}"));
-        app.open_path(&dir.join("dot.svg"));
-        freeze_preview_buttons(&mut app, true, MODULE_FADE / 3);
-        shoot(&mut app, &format!("preview-fade-in-{theme}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// 三段切换的界面测试：分栏时左侧仍可编辑、右侧随文字重画；文本解析失败时仍显示上一张图
@@ -683,43 +623,6 @@ fn switching_between_split_and_preview_reuses_the_parsed_svg() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：SVG 分栏预览，鼠标停在三段切换的「分栏」上。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_split_preview() {
-    for dark in [false, true] {
-        let name = if dark { "split-dark" } else { "split-light" };
-        let dir = sample_folder(name);
-        let path = dir.join("logo.svg");
-        std::fs::write(
-            &path,
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3296FC"/>
-      <stop offset="1" stop-color="#0035D2"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="5" width="90" height="90" rx="22" fill="url(#g)"/>
-  <circle cx="50" cy="50" r="22" fill="#fff"/>
-</svg>
-"##,
-        )
-        .unwrap();
-        let mut app = app_with(&path, dark);
-        paint(&mut app);
-        app.set_preview_mode(winc_editor::PreviewMode::Split);
-        paint(&mut app);
-        app.wait_for_split();
-        let [_, split, _] = crate::layout::preview_segments(app.layout.preview);
-        app.on_mouse_move(split.x + 4.0, split.y + 4.0);
-        paint(&mut app);
-        app.wait_for_images();
-        shoot(&mut app, name);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 #[test]
 fn command_and_shift_clicks_select_tabs_to_close_together() {
     use winit::keyboard::ModifiersState;
@@ -798,31 +701,6 @@ fn command_and_shift_clicks_select_tabs_to_close_together() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// 完整显示文件名：长文件名的标签整个写出来，放不下时横向滚动、右端出现「⌄」。
-///
-/// 运行：`cargo test -p winc-app shoot_full_tab_names -- --ignored`。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_full_tab_names() {
-    let dir = search_folder("tabs-full-names");
-    let names = [
-        "main.rs",
-        "crates-winc-app-src-view-workspace-top-bar.rs",
-        "settings.ftl",
-        "a-much-longer-file-name-than-the-others.md",
-    ];
-    for name in names {
-        std::fs::write(dir.join(name), "x\n").unwrap();
-    }
-    let mut app = app_with(&dir.join(names[0]), false);
-    for name in &names[1..] {
-        app.open_path(&dir.join(name));
-    }
-    paint(&mut app);
-    shoot(&mut app, "tabs-full-names");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn emptied_drafts_close_without_a_save_prompt() {
     use crate::keymap::Action;
@@ -845,4 +723,33 @@ fn emptied_drafts_close_without_a_save_prompt() {
         assert!(app.closing.prompt.is_none(), "{action:?}");
         assert!(app.editor.documents.is_empty() || app.closing.quit_requested);
     }
+}
+
+/// 双击标签区的空白处新建未命名文件（#894）；双击标签区以外的顶栏（侧栏上方）不新建。
+#[test]
+fn double_clicking_the_empty_tab_area_opens_an_untitled_file() {
+    let dir = sample_folder("tabs-double-click-new");
+    let mut app = app_with(&dir.join("short.rs"), false);
+    paint(&mut app);
+    let double_click = |app: &mut App, (x, y): (f32, f32)| {
+        for _ in 0..2 {
+            app.on_mouse_move(x, y);
+            app.on_mouse_down(MouseButton::Left);
+            app.on_mouse_up(MouseButton::Left);
+        }
+    };
+    let tabs = app.layout.tabs;
+    let blank = (tabs.right() - 8.0, tabs.y + tabs.h / 2.0);
+    assert!(blank.0 > app.tabs.new_tab.right() && app.tab_at(blank.0, blank.1).is_none());
+    double_click(&mut app, blank);
+    assert_eq!(app.editor.documents.len(), 2);
+    assert!(app.editor.active().unwrap().path.is_none());
+
+    let sidebar = app.layout.tree;
+    double_click(
+        &mut app,
+        (sidebar.x + sidebar.w / 2.0, tabs.y + tabs.h / 2.0),
+    );
+    assert_eq!(app.editor.documents.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }

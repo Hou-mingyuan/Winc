@@ -9,6 +9,7 @@ use crate::test_util::scratch;
 use std::fs;
 use std::time::SystemTime;
 
+mod large_encodings;
 mod unicode_escapes;
 
 #[cfg(unix)]
@@ -84,6 +85,29 @@ fn indentation_and_line_endings_chosen_in_the_status_bar() {
     assert!(doc.convert_indentation(false, 8).is_err());
     doc.use_indent(false, 8);
     assert_eq!(doc.indent(), Indent::Spaces(4));
+}
+
+#[test]
+fn opening_a_file_detects_the_shebang_when_the_name_is_unknown() {
+    let dir = scratch("shebang-open");
+    for (name, line, language) in [
+        ("build", "#!/bin/bash", "shell"),
+        ("example.py", "#!/bin/bash", "python"),
+        ("notes", "No interpreter", "text"),
+    ] {
+        let path = dir.join(name);
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let direct = Document::open(DocumentId(1), path.clone()).unwrap();
+        let opened = Document::read_any(&path);
+        let from_background = Document::from_opened(DocumentId(2), path, opened);
+        assert_eq!(
+            from_background.highlighter.language().id,
+            language,
+            "{name}"
+        );
+        assert_eq!(direct.highlighter.language().id, language, "{name}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -713,7 +737,7 @@ fn large_file_refuses_to_save_after_external_change() {
 }
 
 #[test]
-fn large_files_still_save_after_the_original_grows_but_only_as_utf8() {
+fn large_files_still_save_after_the_original_grows() {
     use std::io::Write as _;
 
     let dir = scratch("large-grow");
@@ -731,9 +755,10 @@ fn large_files_still_save_after_the_original_grows_but_only_as_utf8() {
     let saved = fs::read(&copy).unwrap();
     assert_eq!(saved, format!("a{content}").as_bytes());
 
-    // 片段原样写出原文件的字节：只能用 UTF-8 保存，带或不带 BOM。
-    assert!(!doc.can_save_with(Encoding::Utf16Le));
-    assert!(!doc.set_save_encoding(Encoding::Legacy(encoding_rs::GBK)));
+    // 原文件按需读取，也可以分块写成其他编码。
+    assert!(doc.can_save_with(Encoding::Utf16Le));
+    assert!(doc.can_save_with(Encoding::Legacy(encoding_rs::GB18030)));
+    assert!(doc.set_save_encoding(Encoding::Legacy(encoding_rs::GBK)));
     assert!(doc.set_save_encoding(Encoding::Utf8Bom));
     assert_eq!(doc.encoding, Encoding::Utf8Bom);
     fs::remove_dir_all(&dir).unwrap();
@@ -974,22 +999,6 @@ fn binary_files_reopen_with_a_chosen_encoding_and_keep_it() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// 回归：文件在打开后增长到超过 `LARGE_FILE` 时，「按编码重新打开」仍把整个文件读入内存再解码。
-#[test]
-fn reopening_with_an_encoding_refuses_files_grown_past_the_large_limit() {
-    let dir = scratch("reopen-large");
-    let path = dir.join("grown.txt");
-    fs::write(&path, "short\n").unwrap();
-    let mut doc = Document::open(DocumentId(1), path.clone()).unwrap();
-    fs::write(&path, "x".repeat(LARGE_FILE as usize + 1)).unwrap();
-    let error = doc
-        .reopen_with_encoding(Encoding::Legacy(encoding_rs::GBK))
-        .unwrap_err();
-    assert_eq!(error, t!("editor-large-utf8-only"));
-    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "short\n");
-    fs::remove_dir_all(&dir).unwrap();
-}
-
 /// 回归：有多个硬链接的大文件保存时被改名替换，链接随之断开（属于其他用户的文件同样会改变属主）。
 #[cfg(unix)]
 #[test]
@@ -1168,6 +1177,50 @@ fn large_files_wrap_whole_lines_in_the_background() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 远端的大文件复制到本机后按需读取：读取都在本机的副本上进行，断开连接、不允许等待远端的
+/// 线程（界面线程）上同样读得到（回归 #830：曾显示为只有行号的空白）。远端的文件只在末尾追加
+/// 时只取回追加的部分；编辑后保存写回远端，再次保存不把自己写入的修改当作原文被改写。
+#[cfg(unix)]
+#[test]
+fn a_large_remote_file_reads_from_a_local_copy() {
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch("remote-large");
+    let local = dir.join("events.jsonl");
+    let line = "{\"event\":\"中文\"}\n";
+    let count = LARGE_FILE as usize / line.len() + 1;
+    fs::write(&local, line.repeat(count)).unwrap();
+    let target = crate::test_util::loopback("document-remote-large");
+    let far = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+
+    let mut doc = Document::open(DocumentId(1), far).unwrap();
+    assert!(doc.is_large() && !doc.readonly);
+    assert_eq!(doc.text().line_count(), count + 1);
+
+    let mut file = fs::File::options().append(true).open(&local).unwrap();
+    file.write_all("尾部\n".as_bytes()).unwrap();
+    file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(doc.sync_with_disk().unwrap(), DiskChange::Appended);
+    assert_eq!(doc.text().line_content(count).slice(), "尾部");
+
+    for round in ["x", "y"] {
+        doc.selection = Selection::point(0);
+        doc.execute(Command::Insert(round.into()), 10, 4);
+        doc.save().unwrap();
+        assert!(!doc.is_dirty(), "{round}");
+    }
+    // 副本分块并行取回，写回的内容逐字节与原文相同。
+    let saved = fs::read_to_string(&local).unwrap();
+    assert!(saved == format!("yx{}尾部\n", line.repeat(count)));
+
+    winc_backend::remote::disconnect(&target);
+    winc_backend::remote::forbid_blocking();
+    assert_eq!(doc.text().line_content(count - 1).slice(), line.trim_end());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// 远端主机上的文档：打开、编辑、保存和外部修改的检测都经连接进行，行为与本机的文档相同。
 #[cfg(unix)]
 #[test]
@@ -1315,13 +1368,13 @@ fn edit(doc: &mut Document, start: usize, removed: &str, inserted: &str) {
 #[test]
 fn bracket_guides_follow_edits_and_reuse_the_suffix() {
     let mut doc = Document::from_text(DocumentId(1), "fn a() {\n}\n");
-    doc.update_brackets(4);
+    doc.update_brackets(4, usize::MAX);
     let guides = doc.brackets().unwrap().pairs_in(0..2);
     assert_eq!(guides.len(), 1);
     assert_eq!((guides[0].open.line, guides[0].close.line), (0, 1));
 
     edit(&mut doc, 9, "", "    x();\n");
-    doc.update_brackets(4);
+    doc.update_brackets(4, usize::MAX);
     let guides = doc.brackets().unwrap().pairs_in(0..3);
     assert_eq!(guides.len(), 1);
     assert_eq!((guides[0].open.line, guides[0].close.line), (0, 2));
@@ -1330,7 +1383,7 @@ fn bracket_guides_follow_edits_and_reuse_the_suffix() {
     // 与从头解析的结果一致。
     let text = doc.text().substring(0, doc.text().end_pos());
     let mut fresh = Document::from_text(DocumentId(2), &text);
-    fresh.update_brackets(4);
+    fresh.update_brackets(4, usize::MAX);
     assert_eq!(
         doc.brackets().unwrap().parsed(),
         fresh.brackets().unwrap().parsed()
@@ -1341,7 +1394,7 @@ fn bracket_guides_follow_edits_and_reuse_the_suffix() {
 #[test]
 fn clearing_brackets_drops_the_parse() {
     let mut doc = Document::from_text(DocumentId(1), "{\n}\n");
-    doc.update_brackets(4);
+    doc.update_brackets(4, usize::MAX);
     assert!(doc.brackets().is_some());
     doc.clear_brackets();
     assert!(doc.brackets().is_none());

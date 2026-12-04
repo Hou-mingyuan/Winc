@@ -89,6 +89,9 @@ impl App {
         if command == MenuCommand::CommitReformat {
             return Some(self.state.commit_reformat);
         }
+        if command == MenuCommand::CommitFix {
+            return Some(self.state.commit_fix);
+        }
         if command == MenuCommand::TerminalMaximize {
             return Some(self.terminal.dock(self.terminal_action_dock()).maximized);
         }
@@ -97,9 +100,6 @@ impl App {
         }
         // 日志的作者筛选：现在用着的那一项。
         let query = self.log_view().map(|v| &v.query);
-        if let MenuCommand::FormBase(i) = command {
-            return Some(self.form_base_chosen(i));
-        }
         if let MenuCommand::FormRemote(i) = command {
             return Some(self.form_remote_chosen(i));
         }
@@ -216,6 +216,10 @@ impl App {
                 winc_config::FolderDrop::ALL.get(i)
                     == Some(&self.config.drop_folder.unwrap_or_default())
             }
+            MenuCommand::TreeSortOrder(i) => {
+                winc_config::TreeSortOrder::ALL.get(i)
+                    == Some(&self.config.tree_sort_order.unwrap_or_default())
+            }
             MenuCommand::AutoSave(i) => {
                 winc_config::AutoSave::ALL.get(i)
                     == Some(&self.config.auto_save.unwrap_or_default())
@@ -234,6 +238,7 @@ impl App {
                 winc_config::SmoothCaret::ALL.get(i)
                     == Some(&self.config.smooth_caret_movement.unwrap_or_default())
             }
+            MenuCommand::ProxyMode(mode) => self.proxy_mode() == mode,
             MenuCommand::DefaultShell(i) => {
                 let configured = self.configured_shell().map(|shell| shell.command);
                 let listed = i.and_then(|i| self.terminal.shells.get(i));
@@ -242,9 +247,8 @@ impl App {
             MenuCommand::DefaultShellCustom => self.configured_shell().is_some_and(|configured| {
                 (self.terminal.shells.iter()).all(|shell| shell.command != configured.command)
             }),
-            MenuCommand::SplitPreviewPosition(left) => {
-                (self.config.split_preview_left == Some(true)) == left
-            }
+            MenuCommand::SplitPreviewPosition(position) => self.split_position() == position,
+            MenuCommand::OutlinePosition(right) => self.outline_right_configured() == right,
             MenuCommand::TerminalPosition(right) => self.terminal_right() == right,
             MenuCommand::TerminalTabPosition(right) => {
                 (self.config.terminal_vertical_tabs == Some(true)) == right

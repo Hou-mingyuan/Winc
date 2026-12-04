@@ -144,6 +144,11 @@ pub enum Command {
     TransposeChars,
     /// 在光标处换行（缩进与回车相同），光标留在原处。
     LineBreakInsert,
+    /// 在当前行（或选区覆盖的行）下方（`below` 为真）或上方开一个新行，光标移到新行。
+    OpenLine {
+        /// 是否开在下方。
+        below: bool,
+    },
     /// 对选中的行排序；选区在一行之内时对整个文件排序。
     SortLines {
         /// 是否按降序排列。
@@ -549,6 +554,7 @@ impl Document {
                 transaction.after = Selection::point(sel.from());
                 Some(transaction)
             }
+            &Command::OpenLine { below } => Some(edit::open_line(text, sel, below, &options)),
             &Command::SortLines { descending } => transform::sort_lines(text, sel, descending),
             Command::JoinLines => transform::join_lines(text, sel),
             Command::TrimTrailingWhitespace => transform::trim_trailing_whitespace(text, sel),
@@ -677,12 +683,8 @@ const CJK_PAIRS: [(char, char); 7] = [
 /// 返回字符所属的自动配对组，左右两侧使用同一个开关。
 fn auto_pair_group(c: char) -> Option<AutoPair> {
     Some(match c {
-        '(' | ')' => AutoPair::Parentheses,
-        '[' | ']' => AutoPair::SquareBrackets,
-        '{' | '}' => AutoPair::Braces,
-        '"' => AutoPair::DoubleQuotes,
-        '\'' => AutoPair::SingleQuotes,
-        '`' => AutoPair::Backticks,
+        '(' | ')' | '[' | ']' | '{' | '}' => AutoPair::Brackets,
+        '"' | '\'' | '`' => AutoPair::Quotes,
         _ if CJK_PAIRS
             .iter()
             .any(|&(open, close)| c == open || c == close) =>

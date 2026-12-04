@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::ops::{ControlFlow, Range};
+use std::path::MAIN_SEPARATOR;
 use std::sync::atomic::AtomicBool;
 
 use winc_core::Lines;
@@ -117,6 +118,53 @@ fn finds_matches_and_respects_ignore_rules() {
         "needle"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 包含与排除的 glob 决定搜索和「全部替换」改动哪些文件。
+#[test]
+fn include_and_exclude_globs() {
+    let dir = scratch("globs");
+    for name in [
+        "src/a.rs",
+        "src/a.ts",
+        "src/deep/b.rs",
+        "web/src/c.ts",
+        "docs/d.md",
+    ] {
+        write(&dir, name, b"x\n");
+    }
+    let mut cases = vec![
+        ("*.rs", "", vec!["src/a.rs", "src/deep/b.rs"]),
+        // 不含 `/` 的目录名在任意一级生效；以 `./` 开头的只从根目录起算。
+        (
+            "src",
+            "",
+            vec!["src/a.rs", "src/a.ts", "src/deep/b.rs", "web/src/c.ts"],
+        ),
+        ("./src", "", vec!["src/a.rs", "src/a.ts", "src/deep/b.rs"]),
+        ("src/deep, docs", "", vec!["docs/d.md", "src/deep/b.rs"]),
+        ("", "*.ts, docs", vec!["src/a.rs", "src/deep/b.rs"]),
+        ("src", "deep", vec!["src/a.rs", "src/a.ts", "web/src/c.ts"]),
+    ];
+    // Windows 上 `\` 与 `/` 同样分隔路径：从文件树「在目录中查找」时填入的就是这种写法。
+    if cfg!(windows) {
+        cases.push((r".\src\deep", "", vec!["src/deep/b.rs"]));
+        cases.push((
+            "",
+            r"src\deep, docs",
+            vec!["src/a.rs", "src/a.ts", "web/src/c.ts"],
+        ));
+    }
+    for (include, exclude, expected) in cases {
+        let q = Query {
+            include: include.into(),
+            exclude: exclude.into(),
+            ..query("x")
+        };
+        let found = search(&dir, &q);
+        assert_eq!(files(&found), expected, "{include:?} {exclude:?}");
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -730,6 +778,33 @@ fn lookaround_works_in_every_file_and_in_unsaved_ones() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 跨文件替换按行号定位，分行规则须与打开后的文档一致：`\n`、`\r\n`、单独的 `\r` 分行，
+/// 其他 Unicode 换行符不分行。
+#[test]
+fn splits_lines_like_the_rope() {
+    for text in [
+        "",
+        "a\n",
+        "a\nb\r\nc\rd",
+        "a\r",
+        "a\r\n\r\n",
+        "a\r\rb",
+        "d\u{2028}e\u{85}f\x0Bg\x0Ch",
+    ] {
+        let mut lines = Vec::new();
+        let _ = for_each_line(text, 0, true, |i, line| {
+            lines.push((i, line.to_owned()));
+            ControlFlow::Continue(())
+        });
+        let rope = Rope::from_str(text);
+        assert_eq!(lines.len(), rope.line_count(), "{text:?}");
+        for (i, line) in lines {
+            let expected = rope.line_content(i).slice().to_string();
+            assert_eq!(line, expected, "{text:?} line {i}");
+        }
+    }
+}
+
 #[test]
 fn batches_merge_in_the_same_order_as_all_at_once() {
     let file = |relative: &str, matches: usize| FileResult {
@@ -1130,7 +1205,7 @@ fn open_files_and_untitled_documents_are_searched_alone() {
     ];
     let run = |q: &Query| {
         let mut search = ProjectSearch::default();
-        search.start_in_open(&dir, q, open.clone(), untitled.clone(), || {});
+        search.start_in_open(Some(&dir), q, open.clone(), untitled.clone(), || {});
         search.wait();
         search
     };
@@ -1176,6 +1251,18 @@ fn open_files_and_untitled_documents_are_searched_alone() {
     );
     found.refresh_file(&key, Some(&Rope::from_str("gone\n")));
     assert!(found.results.iter().all(|f| f.path != key));
+
+    // 没有打开目录：文件以完整路径显示，「包含」「排除」同样生效。
+    let mut alone = ProjectSearch::default();
+    let rs = Query {
+        include: "*.rs".into(),
+        ..query("needle")
+    };
+    alone.start_in_open(None, &rs, open.clone(), Vec::new(), || {});
+    alone.wait();
+    let label =
+        |name: &str| crate::display_path(&dir.join(name), None).replace(MAIN_SEPARATOR, "/");
+    assert_eq!(files(&alone), [label("src/lib.rs"), label("src/main.rs")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

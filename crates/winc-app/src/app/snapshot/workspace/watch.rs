@@ -23,12 +23,33 @@ fn changes(dir: &Path, paths: &[&str]) -> Changes {
         paths: paths.iter().map(|p| dir.join(p)).collect(),
         rescan: false,
         git: false,
+        repository: false,
     }
 }
 
 fn tree_names(app: &App) -> Vec<String> {
     let ws = app.editor.workspace.as_ref().unwrap();
     ws.rows().iter().map(|e| e.name.clone()).collect()
+}
+
+/// 「从磁盘重新加载」补上监视没有报告的变化：新建的文件出现在文件树中，外部改过的文档重新读取。
+#[test]
+fn reloading_from_disk_picks_up_changes_the_watcher_missed() {
+    let dir = sample_folder("watch-reload");
+    let dir = winc_config::files::canonicalize(&dir).unwrap();
+    let mut app = app_with(&dir, false);
+    app.open_path(&dir.join("short.rs"));
+    std::fs::write(dir.join("missed.rs"), "fn missed() {}\n").unwrap();
+    std::fs::write(dir.join("short.rs"), "fn changed() {}\n").unwrap();
+    touch_later(&dir.join("short.rs"));
+
+    app.run_action(Action::ReloadFromDisk);
+    assert!(tree_names(&app).contains(&"missed.rs".to_owned()));
+    let short = &app.editor.documents[app.editor.active.unwrap()];
+    assert_eq!(
+        short.text().rope().unwrap().to_string(),
+        "fn changed() {}\n"
+    );
 }
 
 #[test]
@@ -156,6 +177,7 @@ fn search_results_follow_only_the_files_that_changed() {
         paths: Vec::new(),
         rescan: true,
         git: false,
+        repository: false,
     });
     finish_search(&mut app);
     assert!(files(&app).contains(&"new.rs".to_owned()));
@@ -518,12 +540,13 @@ fn plain_folder_app(name: &str) -> (App, PathBuf) {
     (app, root)
 }
 
-/// 只报告某个 `.git` 本身或其中的状态文件变化的一批通知。
+/// 只报告某个 `.git` 本身出现或消失的一批通知。
 fn git_changed() -> Changes {
     Changes {
         paths: Vec::new(),
         rescan: false,
         git: true,
+        repository: true,
     }
 }
 

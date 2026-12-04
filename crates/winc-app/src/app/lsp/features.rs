@@ -377,24 +377,41 @@ impl App {
             _ => None,
         };
         if let Some(range) = viewport {
-            if self
-                .editor
-                .document(pending.doc)
-                .is_some_and(|doc| doc.revision == pending.revision)
-                && let Ok(Response::Interactive(
+            let current = (self.editor.document(pending.doc))
+                .is_some_and(|doc| doc.revision == pending.revision);
+            match result {
+                Ok(Response::Interactive(
                     InteractiveResponse::SemanticFull(tokens)
                     | InteractiveResponse::SemanticRange(tokens),
-                )) = result
-            {
-                self.lsp_semantic_result(wake, &pending, tokens, range);
+                )) if current => self.lsp_semantic_result(wake, &pending, tokens, range),
+                // 可见范围在滚动时重新请求；全文只在编辑后请求，失败时需要重试。
+                Err(RequestError::Server(_) | RequestError::Timeout) if range.is_none() => {
+                    self.lsp_semantic_failed(&pending);
+                }
+                _ => {}
             }
             return;
         }
-        if !self.editor.active().is_some_and(|doc| {
+        // 差异的光标在右侧文件中时，请求来自该文件的文档（见 `App::in_diff_navigation`）。
+        let in_diff = self.diff_navigation_doc();
+        let from_diff = in_diff.is_some();
+        if !in_diff.or_else(|| self.editor.active()).is_some_and(|doc| {
             doc.id == pending.doc
                 && doc.revision == pending.revision
                 && doc.selection == pending.selection
         }) {
+            return;
+        }
+        // 从差异中发起的只有导航：结果在该文件的文档中处理。
+        if from_diff {
+            if let Feature::Navigate { goal, name } = pending.feature {
+                let encoding = pending.encoding;
+                self.in_active_diff(|app| {
+                    app.in_diff_navigation(|app| {
+                        app.lsp_navigation_result(goal, name, encoding, result)
+                    })
+                });
+            }
             return;
         }
         match pending.feature {

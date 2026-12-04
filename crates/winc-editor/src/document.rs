@@ -737,8 +737,9 @@ impl Document {
     fn open_with(id: DocumentId, path: PathBuf, allow_binary: bool) -> Result<Self, OpenError> {
         let loaded = load(&path, allow_binary)?;
         let mut document = Document::empty(id);
-        document.set_path(path);
+        document.editorconfig = editorconfig::lookup(&path);
         document.set_content(loaded);
+        document.set_file_path(path);
         Ok(document)
     }
 
@@ -1276,7 +1277,7 @@ impl Document {
         // `#!` 行通常很短，只取开头 `SHEBANG_CHARS` 个字符，超长的首行无需整行复制。
         let first_line: String = self
             .text
-            .line_content(0)
+            .line_prefix(0, SHEBANG_CHARS * 4)
             .slice()
             .chars()
             .take(SHEBANG_CHARS)
@@ -1395,17 +1396,10 @@ impl Document {
         }
         let transaction = self.leave_provisional_for(transaction);
 
-        // 只有一处改动时记下字节范围，按改动前的文本换算。
-        let bytes = match (&transaction.changes[..], self.text.rope()) {
-            ([change], Some(rope)) => {
-                let start = rope.char_to_byte(change.start.min(rope.len_chars()));
-                Some(ByteEdit {
-                    old: start..start + change.removed.len(),
-                    new: start..start + change.inserted.len(),
-                })
-            }
-            _ => None,
-        };
+        // 改动前的总字节数：改动之后按覆盖范围之后未变的后缀换算出旧文本中的结束位置。
+        let old_bytes = self.text.rope().map(|rope| rope.len_bytes());
+        let span = edits::chars_span(&transaction.changes);
+        let single = transaction.changes.len() == 1;
 
         transaction.apply(&mut Tracked {
             text: &mut self.text,
@@ -1427,8 +1421,17 @@ impl Document {
                 self.history.push(transaction);
             }
             self.after_change(first);
-            if let Some(bytes) = bytes {
-                self.edits.set_bytes(self.revision, bytes);
+            if let (Some(old_bytes), Some(span), Some(rope)) = (old_bytes, span, self.text.rope()) {
+                let start = rope.char_to_byte(span.old.start.min(rope.len_chars()));
+                let new_end = rope.char_to_byte(span.new.end.min(rope.len_chars()));
+                let old_end = (new_end + old_bytes).checked_sub(rope.len_bytes());
+                if let Some(old_end) = old_end.filter(|&end| end >= start) {
+                    let bytes = ByteEdit {
+                        old: start..old_end,
+                        new: start..new_end,
+                    };
+                    self.edits.set_bytes(self.revision, bytes, single);
+                }
             }
         }
         // 事务不含其余选区时，文本改动后其余选区随版本号变化自动失效；含其余选区时按事务恢复。

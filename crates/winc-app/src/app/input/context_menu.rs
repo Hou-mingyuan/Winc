@@ -16,6 +16,7 @@ use winc_i18n::t;
 
 use super::*;
 use crate::app::git::location_picker::Place;
+use crate::app::settings::ProxyMode;
 use crate::icons;
 use crate::keymap::{self, Action, Context, Stroke};
 use crate::layout::hit;
@@ -33,8 +34,7 @@ mod tests;
 pub(crate) use menu_icon::MenuIcon;
 pub use menus::*;
 pub(crate) use popup::{
-    CHECK_COLUMN, ICON_COLUMN, POPUP_PAD, POPUP_TEXT_X, PopupLevel, PopupMenu, PopupRow,
-    folder_level,
+    CHECK_COLUMN, ICON_COLUMN, POPUP_PAD, PopupLevel, PopupMenu, PopupRow, folder_level,
 };
 
 /// 菜单项上显示的文字：标题、标题下方的一行小字，以及悬停提示。
@@ -110,6 +110,12 @@ pub enum MenuCommand {
     RemoveFolder,
     /// 给窗口中的这组目录起名。
     RenameGroup,
+    /// 为最近目录设置别名。
+    RenameRecent,
+    /// 打开右键点击的最近条目。
+    OpenRecentEntry(bool),
+    /// 移除右键点击的最近条目。
+    RemoveRecentEntry,
     /// 把窗口中的目录另存为项目文件。
     SaveProjectAs,
     /// 选择项目文件并打开。
@@ -178,6 +184,12 @@ pub enum MenuCommand {
     ResetAllShortcuts,
     /// 「外观」页：在编辑区打开用户主题的文件。
     EditTheme,
+    /// 「外观」页：确认后将用户主题文件移到回收站。
+    DeleteTheme,
+    /// 选择本地 VS Code 配色文件。
+    ImportThemeFile,
+    /// 扩展清单列出的第几个配色主题。
+    ImportTheme(usize),
     /// 在文件树中显示并选中该文件。
     RevealInTree,
     /// 标签列表：切换到指定标签，参数为 `documents` 的下标。
@@ -222,12 +234,20 @@ pub enum MenuCommand {
     RunEdit,
     /// 项目名菜单：最近列表中的目录，参数为列表下标（从 0 起）。
     OpenRecent(usize),
+    /// 移除菜单弹出时该位置显示的目录。
+    RemoveRecentFolder(usize),
+    /// 询问是否清空最近列表。
+    ClearRecent,
+    /// 项目名菜单：最近列表未列全时的「更多…」，在「打开最近的项目」面板中查找其余各项。
+    MoreRecent,
     /// 项目名菜单（按住 `⌥`）：在新窗口中打开最近列表中的目录。
     OpenRecentInNewWindow(usize),
     /// 项目菜单：新建窗口。
     NewWindow,
     /// 文件树菜单：在新窗口中打开所选目录或文件。
     OpenInNewWindow,
+    /// 标签菜单：把标签连同未保存的修改移到新窗口。
+    MoveToNewWindow,
     OpenFolder,
     /// 项目菜单：打开 WSL 发行版中的目录。
     OpenWslFolder(usize),
@@ -282,6 +302,11 @@ pub enum MenuCommand {
     CompareWithSaved,
     /// 将文件与指定 Git 分支或标签中的版本比较。
     CompareWithBranch,
+    /// 标签菜单中的一项：把这个标签与当前标签比较。
+    CompareWithActive,
+    /// 标签菜单「与其他标签比较」中的一项：把这个标签与第 `i` 个标签比较，参数为 `documents` 的
+    /// 下标。
+    CompareWithTab(usize),
     /// 设置中「添加语言…」菜单的一项，参数为语言在 `winc_syntax::languages()` 中的序号（从 0 起）。
     Language(usize),
     /// 设置中「排除的语言」菜单的一项：切换某种语言保存时是否跳过格式化和修复，
@@ -317,6 +342,9 @@ pub enum MenuCommand {
     /// 设置中「拖入目录」菜单的一项，参数为
     /// [`FolderDrop::ALL`](winc_config::FolderDrop::ALL) 中的序号（从 0 起）。
     DropFolder(usize),
+    /// 设置中文件树「排序方式」菜单的一项，参数为
+    /// [`TreeSortOrder::ALL`](winc_config::TreeSortOrder::ALL) 中的序号（从 0 起）。
+    TreeSortOrder(usize),
     /// 「在文件中查找」设置的选项：[`SearchStyle::ALL`](winc_config::SearchStyle::ALL) 中的序号。
     SearchStyle(usize),
     /// 设置中「自动保存」菜单的一项，参数为
@@ -333,6 +361,8 @@ pub enum MenuCommand {
     DefaultShell(Option<usize>),
     /// 设置中「默认 Shell」菜单的「自定义命令…」，进入输入框。
     DefaultShellCustom,
+    /// 代理菜单的一项。
+    ProxyMode(ProxyMode),
     /// 设置中「界面缩放」菜单的一项，参数为 [`ZOOM_STEPS`](crate::app::settings::ZOOM_STEPS)
     /// 中的序号（从 0 起）。
     Zoom(usize),
@@ -345,8 +375,10 @@ pub enum MenuCommand {
     BackgroundFit(usize),
     /// [`TextWidth::ALL`](winc_config::TextWidth::ALL) 中的序号（从 0 起）。
     TextWidth(usize),
-    /// 分栏时预览是否位于左侧。
-    SplitPreviewPosition(bool),
+    /// 分栏时预览所在的位置。
+    SplitPreviewPosition(winc_config::SplitPosition),
+    /// 设置中「大纲位置」菜单的一项：`true` 为编辑区右侧，`false` 为侧栏。
+    OutlinePosition(bool),
     /// 设置中终端「位置」菜单的一项：`true` 为右侧，`false` 为底部。
     TerminalPosition(bool),
     /// 设置中终端「标签位置」菜单的一项：`true` 为右侧，`false` 为顶部。
@@ -428,8 +460,6 @@ pub enum MenuCommand {
     GitAbort,
     /// 跳过变基、拣选、还原正在处理的提交，继续处理其后的提交。
     GitSkip,
-    /// 菜单里分支一组的小标题（不能点）：`false` 本地分支，`true` 远程分支。
-    GitHeading(bool),
     /// 对分支列表里第几个分支做的事。
     GitBranch(crate::app::git::branch::BranchOp, usize),
     /// 提交视图里的文件：打开它和 `HEAD` 的差异。
@@ -440,8 +470,12 @@ pub enum MenuCommand {
     GitRollbackFile,
     /// 提交视图：储藏选中的文件（先输入说明）。
     GitStashFiles,
-    /// 提交视图：把未跟踪的文件按给定的范围加入 `.gitignore`。
-    GitIgnore(crate::app::git::commit::IgnoreKind),
+    /// 提交视图、文件树：把未跟踪的文件或目录按给定的范围加入 `.gitignore` 或
+    /// `.git/info/exclude`。
+    GitIgnore(
+        winc_editor::git::IgnoreFile,
+        crate::app::git::commit::IgnoreKind,
+    ),
     /// 提交视图里多选时：勾上（`true`）或勾掉选中的各个文件。
     CommitCheck(bool),
     /// 两个文件的比较：把光标处的一段改动复制到左侧的文件。
@@ -454,8 +488,6 @@ pub enum MenuCommand {
     FileHistory,
     /// 状态栏的位置菜单：切换到第几个位置。
     StatusPlace(usize),
-    /// 新建工作树的起点：0 是当前分支，`i + 1` 是分支列表里第 `i` 个分支。
-    FormBase(usize),
     /// 推送对话框的远程：远程列表里第几个。
     FormRemote(usize),
     /// 日志的作者筛选：0 是全部作者，`i + 1` 是作者菜单里第 `i` 个作者。
@@ -496,6 +528,8 @@ pub enum MenuCommand {
     LogFixup,
     /// 日志里的提交：把要提交的更改压缩到它（`squash!`），两段说明都留下。
     LogSquashInto,
+    /// 日志里选中的一段提交：压缩成一个提交，说明在对话框里编辑。
+    LogSquashCommits,
     /// 日志里的提交：删除它，之后的提交重新应用（先确认）。
     LogDropCommit,
     /// 日志里 `HEAD` 指向的提交：撤销提交，更改留在暂存区（先确认）。
@@ -532,6 +566,8 @@ pub enum MenuCommand {
     GitStash,
     /// 提交视图「⋯」：对第几条储藏做的事。
     GitStashOp(crate::app::git::branch::StashOp, usize),
+    /// 删除列表中的全部储藏。
+    GitDropAllStashes,
     /// 提交视图的「⋯」里的一条 Git 命令：与命令面板中的同名命令相同，标题去掉前面的「Git：」。
     GitAction(Action),
     /// 提交视图的「⋯」：提交，与提交按钮相同。
@@ -577,6 +613,8 @@ pub enum MenuCommand {
     CommitCheckTodo,
     /// 提交按钮的菜单：提交前格式化要提交的文件（开着时打勾）。
     CommitReformat,
+    /// 提交按钮的菜单：提交前修复要提交的文件中的问题（开着时打勾）。
+    CommitFix,
     /// 提交按钮的菜单：最近的第几条提交信息。
     CommitMessage(usize),
     /// 提交按钮的菜单：添加第几个共同作者。
@@ -676,6 +714,10 @@ impl MenuCommand {
             MenuCommand::AddFolder => t!("cmd-add-folder"),
             MenuCommand::RemoveFolder => t!("menu-remove-folder"),
             MenuCommand::RenameGroup => t!("menu-rename-group"),
+            MenuCommand::RenameRecent => t!("menu-recent-rename"),
+            MenuCommand::OpenRecentEntry(false) => t!("common-open"),
+            MenuCommand::OpenRecentEntry(true) => t!("menu-open-in-new-window"),
+            MenuCommand::RemoveRecentEntry => t!("menu-remove-from-recent"),
             MenuCommand::SaveProjectAs => t!("cmd-save-project-as"),
             MenuCommand::OpenProject => t!("cmd-open-project"),
             MenuCommand::SaveProject => t!("menu-save-project"),
@@ -701,6 +743,7 @@ impl MenuCommand {
             MenuCommand::SplitDown => t!("cmd-split-down"),
             MenuCommand::MoveToSplitRight => t!("cmd-move-to-split-right"),
             MenuCommand::MoveToSplitDown => t!("cmd-move-to-split-down"),
+            MenuCommand::MoveToNewWindow => t!("cmd-move-to-new-window"),
             MenuCommand::CloseRight => t!("menu-close-tabs-right"),
             MenuCommand::CloseLeft => t!("menu-close-tabs-left"),
             MenuCommand::OpenFiles => t!("cmd-open-selected"),
@@ -718,7 +761,10 @@ impl MenuCommand {
             MenuCommand::ShortcutReset => t!("menu-shortcut-reset"),
             MenuCommand::KeymapPreset(preset) => preset.title(),
             MenuCommand::ResetAllShortcuts => t!("menu-shortcuts-reset-all"),
+            MenuCommand::ImportThemeFile => t!("theme-import-file"),
+            MenuCommand::ImportTheme(_) => "",
             MenuCommand::EditTheme => t!("menu-edit-theme"),
+            MenuCommand::DeleteTheme => t!("menu-delete-theme"),
             MenuCommand::CloseAll => t!("cmd-close-all-tabs"),
             MenuCommand::RevealInTree => t!("menu-reveal-in-tree"),
             MenuCommand::RunEdit => t!("cmd-edit-run-configurations"),
@@ -737,9 +783,12 @@ impl MenuCommand {
             MenuCommand::LspCodeActions => t!("cmd-lsp-code-actions"),
             MenuCommand::LspRename => t!("cmd-lsp-rename"),
             MenuCommand::LatexRunRc => t!("latex-rc-run"),
-            MenuCommand::OpenRecent(_)
+            MenuCommand::ClearRecent => t!("menu-clear-recent"),
+            MenuCommand::RemoveRecentFolder(_)
+            | MenuCommand::OpenRecent(_)
             | MenuCommand::ImportKeymap(_)
             | MenuCommand::ShowTab(_)
+            | MenuCommand::CompareWithTab(_)
             | MenuCommand::LatexProblem(_)
             | MenuCommand::RunSelect(_)
             | MenuCommand::NewTerminalShell(_)
@@ -751,9 +800,13 @@ impl MenuCommand {
             | MenuCommand::NamedTheme(..) => "",
             MenuCommand::DefaultShell(None) => t!("settings-terminal-shell-default"),
             MenuCommand::DefaultShellCustom => t!("settings-terminal-shell-custom"),
-            MenuCommand::SplitPreviewPosition(left) => {
-                crate::layout::split_preview_position_label(left)
+            MenuCommand::ProxyMode(ProxyMode::System) => t!("settings-proxy-system"),
+            MenuCommand::ProxyMode(ProxyMode::Environment) => t!("settings-proxy-environment"),
+            MenuCommand::ProxyMode(ProxyMode::Custom) => t!("settings-proxy-custom"),
+            MenuCommand::SplitPreviewPosition(position) => {
+                crate::layout::split_preview_position_label(position)
             }
+            MenuCommand::OutlinePosition(right) => crate::layout::outline_position_label(right),
             MenuCommand::TerminalPosition(false) => t!("settings-terminal-position-bottom"),
             MenuCommand::TerminalPosition(true) => t!("settings-terminal-position-right"),
             MenuCommand::TerminalTabPosition(false) => t!("settings-terminal-tab-position-top"),
@@ -788,7 +841,7 @@ impl MenuCommand {
             MenuCommand::GitOpenFile => t!("menu-git-open-file"),
             MenuCommand::GitRollbackFile => t!("menu-git-roll-back"),
             MenuCommand::GitStashFiles => t!("menu-git-stash-files"),
-            MenuCommand::GitIgnore(kind) => kind.label(),
+            MenuCommand::GitIgnore(_, kind) => kind.label(),
             MenuCommand::DiffCopyToLeft => t!("cmd-diff-copy-to-left"),
             MenuCommand::DiffCopyToRight => t!("cmd-diff-copy-to-right"),
             MenuCommand::GitRevertHunk => t!("menu-git-roll-back-change"),
@@ -807,6 +860,7 @@ impl MenuCommand {
             MenuCommand::LogReword => t!("menu-log-reword"),
             MenuCommand::LogFixup => t!("menu-log-fixup"),
             MenuCommand::LogSquashInto => t!("menu-log-squash-into"),
+            MenuCommand::LogSquashCommits => t!("menu-log-squash-commits"),
             MenuCommand::LogDropCommit => t!("menu-log-drop-commit"),
             MenuCommand::LogUndoCommit => t!("menu-log-undo-commit"),
             MenuCommand::LogPushUpTo => t!("menu-log-push-up-to"),
@@ -848,6 +902,7 @@ impl MenuCommand {
             MenuCommand::CommitSignOff => t!("menu-commit-sign-off"),
             MenuCommand::CommitCheckTodo => t!("menu-commit-check-todo"),
             MenuCommand::CommitReformat => t!("menu-commit-reformat"),
+            MenuCommand::CommitFix => t!("cmd-fix"),
             MenuCommand::CommitMessage(_) | MenuCommand::CommitCoAuthor(_) => "",
             MenuCommand::CommitNoVerify => t!("menu-commit-no-verify"),
             MenuCommand::TreeRefresh => t!("workspace-tree-tool-refresh"),
@@ -892,6 +947,7 @@ impl MenuCommand {
                 _ => "",
             },
             MenuCommand::GitStashOp(op, _) => op.label(),
+            MenuCommand::GitDropAllStashes => t!("git-stash-drop-all"),
             MenuCommand::LogAuthor(0) => t!("menu-log-all-authors"),
             MenuCommand::LogSince(0) => t!("menu-log-all-dates"),
             MenuCommand::LogPath(0) => t!("menu-log-all-paths"),
@@ -899,11 +955,8 @@ impl MenuCommand {
             MenuCommand::LogAuthorMe => t!("menu-log-author-me"),
             MenuCommand::LogColumn(column) => column.label(),
             MenuCommand::LogSince(_) | MenuCommand::LogPath(_) => "",
-            MenuCommand::FormBase(0) => t!("menu-git-current-branch"),
-            MenuCommand::LogAuthor(_) | MenuCommand::FormBase(_) | MenuCommand::FormRemote(_) => "",
+            MenuCommand::LogAuthor(_) | MenuCommand::FormRemote(_) => "",
             MenuCommand::GitAbort => t!("git-operation-abort"),
-            MenuCommand::GitHeading(false) => t!("menu-git-local-branches"),
-            MenuCommand::GitHeading(true) => t!("menu-git-remote-branches"),
             MenuCommand::GitBranch(op, _) => op.label(),
             MenuCommand::Language(i) | MenuCommand::SkipOnSave(i) => {
                 winc_syntax::languages().get(i).map_or("", |l| l.name)
@@ -936,6 +989,9 @@ impl MenuCommand {
             MenuCommand::DropFolder(i) => winc_config::FolderDrop::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::drop_folder_label(choice)),
+            MenuCommand::TreeSortOrder(i) => winc_config::TreeSortOrder::ALL
+                .get(i)
+                .map_or("", |&choice| crate::layout::tree_sort_order_label(choice)),
             MenuCommand::AutoSave(i) => winc_config::AutoSave::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::auto_save_label(choice)),
@@ -953,6 +1009,7 @@ impl MenuCommand {
                 .get(i)
                 .map_or("", |family| family.name.as_str()),
             MenuCommand::NewWindow => t!("cmd-new-window"),
+            MenuCommand::MoreRecent => t!("workspace-recent-more"),
             MenuCommand::BackgroundChoose => t!("settings-background-choose"),
             MenuCommand::BackgroundNone => t!("settings-background-none"),
             MenuCommand::PastePlain => t!("menu-paste-plain"),
@@ -1001,6 +1058,7 @@ impl MenuCommand {
             }
             MenuCommand::CompareWithSaved => t!("menu-compare-with-saved"),
             MenuCommand::CompareWithBranch => t!("menu-compare-with-branch"),
+            MenuCommand::CompareWithActive => t!("menu-compare-with-active-tab"),
             MenuCommand::FormatSelection => t!("cmd-format-selection"),
             MenuCommand::Fix => t!("cmd-fix"),
             MenuCommand::ToolAuto => t!("format-tool-auto"),
@@ -1057,10 +1115,12 @@ impl MenuCommand {
             MenuCommand::SplitDown => Action::SplitDown,
             MenuCommand::MoveToSplitRight => Action::MoveToSplitRight,
             MenuCommand::MoveToSplitDown => Action::MoveToSplitDown,
+            MenuCommand::MoveToNewWindow => Action::MoveToNewWindow,
             MenuCommand::ReadOnly(_) => Action::ToggleReadOnly,
             MenuCommand::ReadOnlyAll(_) => Action::ToggleReadOnlyAll,
             MenuCommand::CloseAll => Action::CloseAllTabs,
             MenuCommand::NewWindow => Action::NewWindow,
+            MenuCommand::MoreRecent => Action::OpenRecent,
             MenuCommand::OpenFolder => Action::OpenFolder,
             MenuCommand::CloseFolder | MenuCommand::CloseProject => Action::CloseFolder,
             MenuCommand::Cut => Action::Cut,
@@ -1191,6 +1251,8 @@ pub enum MenuTarget {
     DiffGutter(DocumentId),
     /// 侧栏顶部的项目名。
     Project,
+    /// 最近目录或文件的一行。
+    Recent(PathBuf, bool),
     /// 设置的格式化页中格式化工具（修复工具）一组下面的「添加语言…」。
     AddLanguage(Task),
     /// 设置的格式化页中的「排除的语言」。
@@ -1217,6 +1279,8 @@ pub enum MenuTarget {
     LogPlacement,
     /// 设置的编辑器页中的「拖入目录」。
     DropFolder,
+    /// 设置的文件页中的文件树「排序方式」。
+    TreeSortOrder,
     /// 「在文件中查找」设置的选项菜单。
     SearchStyle,
     /// 设置的编辑器页中的「自动保存」。
@@ -1235,10 +1299,14 @@ pub enum MenuTarget {
     TextWidth,
     /// 选择分栏时预览所在的一侧。
     SplitPreviewPosition,
+    /// 设置中「大纲位置」的选项菜单。
+    OutlinePosition,
     /// 设置中「新建文件的默认语言」的选项菜单：纯文本和全部语言。
     DefaultLanguage,
     /// 设置的终端页中的「默认 Shell」。
     DefaultShell,
+    /// 设置中的「代理」菜单。
+    Proxy,
     /// 设置的终端页中的「位置」。
     TerminalPosition,
     /// 设置的终端页中的「标签位置」。
@@ -1267,6 +1335,8 @@ pub enum MenuTarget {
     Shortcut(Action),
     /// 「外观」页中深色（`true`）或浅色主题列表里第几个用户主题的缩略图。
     ThemeFile(bool, usize),
+    /// 外观设置中的 VS Code 配色来源菜单。
+    ImportTheme,
     /// 「快捷键」页「键位方案」一行的值。
     Keymap,
     /// 状态栏中一个文档的语言。
@@ -1305,8 +1375,6 @@ pub enum MenuTarget {
     CommitFile(PathBuf),
     /// 提交视图中一个仓库的标题行（含「没有更改的仓库」下的各行）：该仓库的根目录。
     Repository(PathBuf),
-    /// 新建工作树对话框的「基于」。
-    FormBase,
     /// 推送对话框的远程。
     FormRemote,
     /// 交互式变基列表第几行的处理方式。
@@ -1327,6 +1395,8 @@ pub enum MenuTarget {
     LogPath,
     /// 日志里的一个提交（完整的提交号）。
     LogCommit(String),
+    /// 日志里选中的一段提交（完整的提交号，新的在前）。
+    LogCommits(Vec<String>),
     /// 提交视图中提交历史里的一个提交（完整的提交号）。
     HistoryCommit(String),
     /// 日志详情（或比较）里改动的一个文件：文件列表里的下标和文件的路径。
@@ -1406,6 +1476,8 @@ pub struct ContextMenu {
     pub target: MenuTarget,
     /// 菜单项。
     pub entries: Vec<MenuEntry>,
+    /// 项目菜单弹出时的最近目录。
+    pub recent: Vec<PathBuf>,
     /// 弹出菜单时的分支列表：菜单项中的分支下标按此列表解释。
     ///
     /// 菜单打开期间 Git 状态可能刷新，最新的列表与菜单项不再对应。只有分支、日志的分支筛选和

@@ -108,6 +108,10 @@ impl App {
             self.hits.project,
             self.outline_divider(),
         ];
+        // 大纲在编辑区右侧时，那一栏的顶部与顶栏同高。
+        if self.outline_on_right() {
+            client.push(l.outline);
+        }
         // 不由应用绘制标题栏时没有窗口按钮，`window_control_rects` 返回的矩形不对应任何控件。
         if self.window.controls {
             client.extend(self.window_control_rects().map(|(r, _)| r));
@@ -140,7 +144,7 @@ impl App {
         client
     }
 
-    /// 前台窗格标签栏中的控件：标签、新建和列表按钮、预览切换与浏览器按钮。
+    /// 前台窗格标签栏中的控件，包括终端和日志的「移至面板」按钮。
     pub(in crate::app) fn tab_bar_controls(&self) -> Vec<cpui_render::Rect> {
         let l = &self.layout;
         let mut controls = vec![self.tabs.new_tab];
@@ -160,7 +164,7 @@ impl App {
         if self.browser_page().is_some() {
             controls.push(l.browser);
         }
-        if self.editor.active().is_some_and(|doc| doc.terminal) {
+        if l.terminal_return.w > 0.0 {
             controls.push(l.terminal_return);
         }
         controls
@@ -310,6 +314,7 @@ impl App {
             Target::MarkdownText(Some(link)) => Hover::MarkdownLinkText(link),
             Target::ImageHandle => Hover::ImageHandle,
             Target::MarkdownHandle(_) => Hover::None,
+            Target::MarkdownInsert(element, side) => Hover::MarkdownInsert(element, side),
             Target::MarkdownText(None) | Target::PdfThumb(_) | Target::Picture | Target::Table => {
                 Hover::None
             }
@@ -395,6 +400,16 @@ impl App {
     }
 
     pub(super) fn target_at(&self, x: f32, y: f32) -> Target {
+        if self.picker_chooses_form_base() {
+            if let Some(target) = self.list_scrollbar_at(Scrollbar::Picker, x, y) {
+                return target;
+            }
+            return if self.layout.picker.contains(x, y) {
+                Target::Picker
+            } else {
+                Target::Blocked
+            };
+        }
         let l = &self.layout;
         // 提示框和菜单自身的悬停与点击由调用方先行处理。
         if self.modal_open() {
@@ -481,13 +496,14 @@ impl App {
                 .find(|(rect, _)| rect.contains(x, y))
                 .map_or(Target::Blocked, |&(_, action)| Target::Conflict(action));
         }
-        // 快速打开面板位于编辑区和侧栏之上。
+        // 快速打开面板位于编辑区和侧栏之上；结果列表的滚动条位于行的右端，先于行判断。
         if self.overlays.picker.open && l.picker.contains(x, y) {
-            return Target::Picker;
+            return (self.list_scrollbar_at(Scrollbar::Picker, x, y)).unwrap_or(Target::Picker);
         }
         // 在文件中查找的对话框浮在编辑区和侧栏之上。
         if let Some(part) = self.search_dialog_part_at(x, y) {
-            return Target::SearchDialog(part);
+            return (self.list_scrollbar_at(Scrollbar::SearchResults, x, y))
+                .unwrap_or(Target::SearchDialog(part));
         }
         // Git 面板最大化时盖在侧栏、编辑区和终端上面：先于它们判断。
         if let Some(target) = self.git_panel_target(x, y) {
@@ -651,7 +667,8 @@ impl App {
             return Target::TitleBar;
         }
         if let Some(part) = self.docked_part_at(x, y) {
-            return Target::SearchDock(part);
+            return (self.list_scrollbar_at(Scrollbar::SearchResults, x, y))
+                .unwrap_or(Target::SearchDock(part));
         }
         if self.terminal_contains(x, y) {
             if self
@@ -729,8 +746,11 @@ impl App {
         if self.log_active() && self.log_parts().details.contains(x, y) {
             return Target::LogText;
         }
-        // 块的拖动把手位于正文左侧的留白中，先于标题指示条判断：窄窗口中两者的点击范围可能
-        // 重叠。展开的标题列表已在 `MarkdownPreview::element_at` 中排除。
+        // 块的拖动把手和上下插入按钮位于正文左侧的留白中，先于标题指示条判断：窄窗口中两者的
+        // 点击范围可能重叠。展开的标题列表已在 `MarkdownPreview::element_at` 中排除。
+        if let Some((element, side)) = self.markdown_insert_at(x, y) {
+            return Target::MarkdownInsert(element, side);
+        }
         if let Some(block) = self.markdown_handle_at(x, y) {
             return Target::MarkdownHandle(block);
         }
@@ -794,6 +814,11 @@ impl App {
         Target::None
     }
 
+    /// 鼠标在结果列表 `bar` 的滚动条上时返回它，见 [`Self::list_scrollbar_grab`]。
+    fn list_scrollbar_at(&self, bar: Scrollbar, x: f32, y: f32) -> Option<Target> {
+        (self.list_scrollbar_grab(bar, x, y)).map(|grab| Target::Scrollbar(bar, grab))
+    }
+
     /// 返回鼠标所在的可点击滚动条，以及此时按下后抓住滑块的位置。
     ///
     /// 抓取位置为到滑块起点的距离（逻辑像素）；点在滑块之外时抓住滑块中点，滑块跳到鼠标处。
@@ -808,7 +833,6 @@ impl App {
                 len / 2.0
             }
         };
-
         // 搜索视图的结果列表与文件树占用侧栏中的同一区域，先判断结果列表。
         if self.panel_shown() {
             let results = self.panel_parts().results;
@@ -1034,6 +1058,7 @@ impl App {
             return;
         }
         let (x, y) = self.pointer.mouse;
+        self.track_markdown_drag_hover(x, y);
         let hover = self.hover_at(x, y);
         if hover != self.pointer.hover {
             self.set_hover(hover);
@@ -1094,7 +1119,14 @@ impl App {
         // 新建工作树对话框打开时只判断对话框自身：
         // 名称输入框上显示文本光标（I 形），其余位置显示箭头。
         if self.overlays.form_dialog.is_some() {
-            let icon = if self.dialog_part_at(x, y) == Some(crate::layout::DialogPart::Branch) {
+            let in_field = if self.picker_chooses_form_base() {
+                crate::app::workspace::picker::picker_parts(self, self.layout.picker)
+                    .bar
+                    .contains(x, y)
+            } else {
+                self.dialog_part_at(x, y) == Some(crate::layout::DialogPart::Branch)
+            };
+            let icon = if in_field {
                 CursorIcon::Text
             } else {
                 CursorIcon::Default
@@ -1212,7 +1244,11 @@ impl App {
         } else if matches!(self.pointer.drag, Drag::OutlineDivider { .. })
             || self.pointer.hover == Hover::OutlineDivider
         {
-            CursorIcon::RowResize
+            if self.outline_on_right() {
+                CursorIcon::ColResize
+            } else {
+                CursorIcon::RowResize
+            }
         } else if let Some(axis) = self.pane_divider_axis() {
             match axis {
                 winc_editor::panes::Axis::Row => CursorIcon::ColResize,
@@ -1242,6 +1278,12 @@ impl App {
             } else {
                 CursorIcon::RowResize
             }
+        } else if self.split_divider_active() {
+            if self.split_position().vertical() {
+                CursorIcon::RowResize
+            } else {
+                CursorIcon::ColResize
+            }
         } else if matches!(
             self.pointer.drag,
             Drag::Splitter { .. }
@@ -1249,11 +1291,9 @@ impl App {
                 | Drag::LogBranches { .. }
                 | Drag::DiffFiles { .. }
                 | Drag::LogColumn { .. }
-                | Drag::SplitDivider { .. }
         ) || matches!(
             self.pointer.hover,
             Hover::Splitter
-                | Hover::SplitDivider
                 | Hover::Log(crate::app::git::log::LogTarget::Divider)
                 | Hover::Log(crate::app::git::log::LogTarget::BranchesEdge)
                 | Hover::Log(crate::app::git::log::LogTarget::AuthorEdge)
@@ -1267,6 +1307,7 @@ impl App {
                 | Hover::TerminalBlock(_)
                 | Hover::Diff(crate::app::DiffTarget::Sticky(..))
                 | Hover::MarkdownLink(_)
+                | Hover::MarkdownInsert(..)
                 | Hover::MarkdownToc(
                     crate::app::preview::markdown::TocTarget::Heading(_)
                         | crate::app::preview::markdown::TocTarget::Pin
@@ -1371,6 +1412,11 @@ pub(super) enum Target {
     MarkdownText(Option<usize>),
     /// Markdown 预览中可拖动单元的把手。
     MarkdownHandle(crate::app::preview::markdown::drag::Element),
+    /// Markdown 预览中拖动把手上方或下方的插入块按钮。
+    MarkdownInsert(
+        crate::app::preview::markdown::drag::Element,
+        crate::app::preview::markdown::drag::InsertSide,
+    ),
     /// 可编辑的预览中图片的把手。
     ImageHandle,
     /// 标签，参数为标签下标与是否位于关闭按钮上。

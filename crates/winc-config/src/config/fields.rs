@@ -124,6 +124,7 @@ pub(super) const SECTIONS: &[(&str, &[Field])] = &[
     ("remote", REMOTE),
     ("keyboard", KEYBOARD),
     ("format", FORMAT),
+    ("files", FILES),
     ("lsp", LSP),
 ];
 
@@ -177,8 +178,18 @@ const EDITOR: &[Field] = &[
         },
         write: |config| config.editor_size.map(number),
     },
+    Field {
+        key: "lineHeight",
+        read: |config, value, name, problems| {
+            let label = t!("config-label-line-height");
+            config.editor_line_height =
+                read_number(value, name, Config::LINE_HEIGHT_RANGE, label, problems)
+        },
+        write: |config| config.editor_line_height.map(number),
+    },
     weight_field!(editor_font_weight),
     bool_field!("fontLigatures", editor_font_ligatures),
+    bool_field!("italicComments", editor_italic_comments),
     Field {
         key: "rulers",
         read: |config, value, name, problems| {
@@ -252,6 +263,7 @@ const EDITOR: &[Field] = &[
     bool_field!("hotExit", hot_exit),
     bool_field!("confirmClose", confirm_close),
     bool_field!("quitOnLastWindowClose", quit_on_last_window_close),
+    bool_field!("closeWhenEmpty", close_when_empty),
     bool_field!("restoreFolder", restore_folder),
     bool_field!("newFileOnStartup", new_file_on_startup),
     string_field!("defaultLanguage", default_language),
@@ -312,12 +324,8 @@ const EDITOR: &[Field] = &[
     },
     bool_field!("stickyScroll", sticky_scroll),
     bool_field!("dragAndDrop", drag_and_drop),
-    auto_pair_field!(Parentheses),
-    auto_pair_field!(SquareBrackets),
-    auto_pair_field!(Braces),
-    auto_pair_field!(DoubleQuotes),
-    auto_pair_field!(SingleQuotes),
-    auto_pair_field!(Backticks),
+    auto_pair_field!(Brackets),
+    auto_pair_field!(Quotes),
     auto_pair_field!(Cjk),
     bool_field!("wordWrap", word_wrap),
     bool_field!("alignColumns", align_columns),
@@ -361,6 +369,18 @@ const EDITOR: &[Field] = &[
     },
     bool_field!("outline", outline),
     Field {
+        key: "outlinePosition",
+        read: |config, value, name, problems| match value.as_str() {
+            Some("right") => config.outline_right = Some(true),
+            Some("sidebar") => config.outline_right = Some(false),
+            _ => problems.push(t!("config-outline-position-invalid", name = name)),
+        },
+        write: |config| {
+            let right = config.outline_right?;
+            Some(Json::String(if right { "right" } else { "sidebar" }.into()))
+        },
+    },
+    Field {
         key: "renderWhitespace",
         read: |config, value, name, problems| {
             config.render_whitespace = match value.as_str() {
@@ -393,6 +413,7 @@ const EDITOR: &[Field] = &[
     bool_field!("lineNumbers", line_numbers),
     bool_field!("statusBar", status_bar),
     bool_field!("fullTabNames", full_tab_names),
+    bool_field!("closeTabOnDoubleClick", close_tab_on_double_click),
     bool_field!("restoreWindow", restore_window),
 ];
 
@@ -475,20 +496,52 @@ const TREE: &[Field] = &[
     bool_field!("compactFolders", compact_folders),
     bool_field!("previewOnClick", preview_on_click),
     bool_field!("autoReveal", tree_auto_reveal),
+    Field {
+        key: "sortOrder",
+        read: |config, value, name, problems| {
+            config.tree_sort_order = match value.as_str() {
+                Some("name") => Some(TreeSortOrder::Name),
+                Some("modified") => Some(TreeSortOrder::Modified),
+                _ => {
+                    problems.push(t!("config-tree-sort-order-invalid", name = name));
+                    None
+                }
+            };
+        },
+        write: |config| {
+            let value = match config.tree_sort_order? {
+                TreeSortOrder::Name => "name",
+                TreeSortOrder::Modified => "modified",
+            };
+            Some(Json::String(value.to_owned()))
+        },
+    },
 ];
 
 /// `markdown` 一节。
 const MARKDOWN: &[Field] = &[
     Field {
         key: "splitPreviewPosition",
-        read: |config, value, name, problems| match value.as_str() {
-            Some("right") => config.split_preview_left = Some(false),
-            Some("left") => config.split_preview_left = Some(true),
-            _ => problems.push(t!("config-split-preview-position-invalid", name = name)),
+        read: |config, value, name, problems| {
+            config.split_preview_position = match value.as_str() {
+                Some("right") => Some(SplitPosition::Right),
+                Some("left") => Some(SplitPosition::Left),
+                Some("bottom") => Some(SplitPosition::Bottom),
+                Some("top") => Some(SplitPosition::Top),
+                _ => {
+                    problems.push(t!("config-split-preview-position-invalid", name = name));
+                    None
+                }
+            };
         },
         write: |config| {
-            let left = config.split_preview_left?;
-            Some(Json::String(if left { "left" } else { "right" }.into()))
+            let value = match config.split_preview_position? {
+                SplitPosition::Right => "right",
+                SplitPosition::Left => "left",
+                SplitPosition::Bottom => "bottom",
+                SplitPosition::Top => "top",
+            };
+            Some(Json::String(value.into()))
         },
     },
     bool_field!("remoteImages", markdown_remote_images),
@@ -503,6 +556,7 @@ const MARKDOWN: &[Field] = &[
         write: |config| config.markdown_size.map(number),
     },
     bool_field!("lineNumbers", markdown_line_numbers),
+    bool_field!("outline", markdown_outline),
     bool_field!("drag", markdown_drag),
     bool_field!("shortcuts", markdown_shortcuts),
     bool_field!("focusMode", markdown_focus),
@@ -535,7 +589,10 @@ const MARKDOWN: &[Field] = &[
 ];
 
 /// `latex` 一节。
-const LATEX: &[Field] = &[string_field!("path", latex_path)];
+const LATEX: &[Field] = &[
+    string_field!("path", latex_path),
+    bool_field!("focusMode", latex_focus),
+];
 
 /// `update` 一节。
 const UPDATE: &[Field] = &[bool_field!("autoCheck", update_auto_check)];
@@ -760,6 +817,7 @@ const TERMINAL: &[Field] = &[
     string_field!("shell", terminal_shell),
     bool_field!("shellIntegration", terminal_shell_integration),
     bool_field!("confirmClose", terminal_confirm_close),
+    bool_field!("restoreOutput", terminal_restore_output),
     bool_field!("prompt", terminal_prompt),
     bool_field!("copyOnSelect", terminal_copy_on_select),
     Field {
@@ -964,44 +1022,10 @@ const GIT: &[Field] = &[
     },
 ];
 
-/// `ai` 一节。
-const AI: &[Field] = &[
-    string_field!("baseUrl", ai_base_url),
-    string_field!("apiKey", ai_api_key),
-    Field {
-        key: "protocol",
-        read: |config, value, name, problems| {
-            config.ai_protocol = (value.as_str())
-                .and_then(|key| AiProtocol::ALL.into_iter().find(|p| p.key() == key));
-            if config.ai_protocol.is_none() {
-                problems.push(t!("config-ai-protocol-invalid", name = name));
-            }
-        },
-        write: |config| Some(Json::String(config.ai_protocol?.key().into())),
-    },
-    string_field!("model", ai_model),
-    Field {
-        key: "timeout",
-        read: |config, value, name, problems| {
-            let label = t!("config-label-ai-timeout");
-            let range = Config::AI_TIMEOUT_RANGE;
-            config.ai_timeout = read_number(value, name, range, label, problems)
-                .filter(|v| {
-                    let whole = v.fract() == 0.0;
-                    if !whole {
-                        let value = v.to_string();
-                        problems.push(t!("config-not-integer", name = name, value = value));
-                    }
-                    whole
-                })
-                .map(|v| v as u64)
-        },
-        write: |config| config.ai_timeout.map(|secs| Json::Number(secs as f64)),
-    },
-];
-
-/// `network` 一节。
-const NETWORK: &[Field] = &[bool_field!("systemProxy", system_proxy)];
+mod ai;
+use ai::AI;
+mod network;
+use network::NETWORK;
 
 /// 挪过位置的设置：（旧的节，旧的键，新的节，新的键）。旧的位置仍然读入，写回时只写新的位置。
 const MOVED: &[(&str, &str, &str, &str)] = &[("git", "systemProxy", "network", "systemProxy")];
@@ -1107,7 +1131,7 @@ const KEYBOARD: &[Field] = &[
         key: "keymap",
         read: |config, value, name, problems| {
             config.keymap = match value.as_str() {
-                Some(key @ ("idea" | "vscode")) => Some(key.to_owned()),
+                Some(key @ ("idea" | "vscode" | "eclipse")) => Some(key.to_owned()),
                 _ => {
                     problems.push(t!("config-keymap-invalid", name = name));
                     None
@@ -1147,6 +1171,31 @@ const KEYBOARD: &[Field] = &[
         },
     },
 ];
+
+/// `files` 一节，用户配置和项目配置共用。
+pub(super) const FILES: &[Field] = &[Field {
+    key: "exclude",
+    read: |config, value, name, problems| {
+        let Some(items) = value.as_array() else {
+            problems.push(t!("config-not-array", name = name));
+            return;
+        };
+        let strings = items.iter().filter_map(|item| {
+            let text = item.as_str();
+            if text.is_none() {
+                problems.push(t!("config-item-not-string", name = name));
+            }
+            text.map(str::to_owned)
+        });
+        config.files_exclude = Some(strings.collect());
+    },
+    write: |config| {
+        let patterns = config.files_exclude.as_ref()?;
+        Some(Json::Array(
+            patterns.iter().cloned().map(Json::String).collect(),
+        ))
+    },
+}];
 
 /// `format` 一节，用户配置和项目配置共用。
 ///

@@ -58,18 +58,17 @@ impl App {
                 }
             }
             MenuTarget::LogCommit(oid) => self.run_log_commit_command(command, &oid, true),
+            MenuTarget::LogCommits(oids) => {
+                if command == MenuCommand::LogSquashCommits {
+                    self.start_squash_commits(oids);
+                }
+            }
             MenuTarget::HistoryCommit(oid) => self.run_log_commit_command(command, &oid, false),
             MenuTarget::LogFile(i, path) => self.run_log_file_command(command, i, path),
             MenuTarget::SearchResult(path, m) => self.run_search_result_command(command, path, m),
             // 分支、储藏的下标按弹出菜单时的列表解释：菜单打开期间状态刷新后，
             // 最新列表中相同下标的项可能是另一个分支。
             MenuTarget::RebaseAction(row) => self.run_rebase_action_command(row, command),
-            MenuTarget::FormBase => {
-                if let MenuCommand::FormBase(i) = command {
-                    let base = i.checked_sub(1).and_then(|i| menu.branches.get(i));
-                    self.choose_form_base(base.map(|b| b.name.clone()));
-                }
-            }
             MenuTarget::FormRemote => {
                 if let MenuCommand::FormRemote(i) = command {
                     let remote = self.git.remotes.get(i).cloned();
@@ -194,7 +193,7 @@ impl App {
                         self.move_terminal_to_other_dock();
                     }
                     MenuCommand::MoveTerminalToEditor => self.move_terminal_to_editor(),
-                    MenuCommand::CloseTerminal => self.close_terminal_tab(index),
+                    MenuCommand::CloseTerminal => self.close_terminal_tab_shown(index),
                     MenuCommand::CloseOtherTerminals => self.close_other_terminal_tabs(id),
                     _ => {}
                 }
@@ -213,11 +212,42 @@ impl App {
                     self.run_action(action);
                 }
             }
+            MenuTarget::Recent(path, folder) => match command {
+                MenuCommand::OpenRecentEntry(new_window) => {
+                    self.close_picker();
+                    if folder {
+                        self.open_recent_folder(&path, new_window);
+                    } else {
+                        self.open_recent_file(&path, new_window);
+                    }
+                }
+                MenuCommand::RenameRecent => {
+                    self.close_picker();
+                    self.ask_rename_recent(path);
+                }
+                MenuCommand::RemoveRecentEntry => self.remove_recent(path, folder),
+                MenuCommand::Reveal => self.reveal_in_file_manager(&path),
+                MenuCommand::CopyPath => self.copy_path(&path, false),
+                _ => {}
+            },
             MenuTarget::Project => match command {
-                MenuCommand::OpenRecent(i) => self.run_start_action(StartAction::Recent(i)),
-                MenuCommand::OpenRecentInNewWindow(i) => self.open_recent_in_new_window(i),
+                MenuCommand::RemoveRecentFolder(i) => {
+                    if let Some(path) = menu.recent.get(i) {
+                        self.remove_recent(path.clone(), true);
+                    }
+                }
+                MenuCommand::ClearRecent => self.ask_clear_recent(),
+                MenuCommand::OpenRecent(i) | MenuCommand::OpenRecentInNewWindow(i) => {
+                    if let Some(path) = menu.recent.get(i) {
+                        self.open_recent_folder(
+                            path,
+                            matches!(command, MenuCommand::OpenRecentInNewWindow(_)),
+                        );
+                    }
+                }
                 MenuCommand::NewWindow => self.new_window(None),
-                MenuCommand::OpenFolder => self.pick(Pick::OpenFolder),
+                MenuCommand::MoreRecent => self.open_recent_folders(),
+                MenuCommand::OpenFolder => self.choose_folder_to_open(),
                 MenuCommand::AddFolder => self.ask_add_folder(),
                 MenuCommand::RenameGroup => self.ask_rename_group(),
                 MenuCommand::SaveProjectAs | MenuCommand::SaveProject => self.ask_save_project(),
@@ -246,6 +276,15 @@ impl App {
                     self.settings_add_language(task, language);
                 }
             }
+            MenuTarget::ImportTheme => match command {
+                MenuCommand::ImportThemeFile => self.pick(Pick::ImportTheme),
+                MenuCommand::ImportTheme(i) => {
+                    if let Some(source) = self.settings.theme_sources.get(i).cloned() {
+                        self.preview_theme_import(&source.path, Some(&source));
+                    }
+                }
+                _ => {}
+            },
             MenuTarget::SkipOnSave => {
                 if let MenuCommand::SkipOnSave(i) = command
                     && let Some(&language) = winc_syntax::languages().get(i)
@@ -296,6 +335,13 @@ impl App {
                     && let Some(&choice) = winc_config::FolderDrop::ALL.get(i)
                 {
                     self.set_drop_folder(choice);
+                }
+            }
+            MenuTarget::TreeSortOrder => {
+                if let MenuCommand::TreeSortOrder(i) = command
+                    && let Some(&choice) = winc_config::TreeSortOrder::ALL.get(i)
+                {
+                    self.set_tree_sort_order(choice);
                 }
             }
             MenuTarget::AutoSave => {
@@ -365,6 +411,17 @@ impl App {
                     self.set_vim_clipboard(choice);
                 }
             }
+            MenuTarget::Proxy => match command {
+                MenuCommand::ProxyMode(ProxyMode::Custom) => {
+                    self.settings_start_editing(Setting::Proxy);
+                }
+                // 默认的方式不写入配置。
+                MenuCommand::ProxyMode(mode) => {
+                    let system = (mode != ProxyMode::DEFAULT).then_some(mode == ProxyMode::System);
+                    self.set_proxy(None, system);
+                }
+                _ => {}
+            },
             MenuTarget::DefaultShell => match command {
                 MenuCommand::DefaultShell(None) => self.set_terminal_shell(None),
                 MenuCommand::DefaultShell(Some(i)) => {
@@ -387,8 +444,13 @@ impl App {
                 self.request_redraw();
             }
             MenuTarget::SplitPreviewPosition => {
-                if let MenuCommand::SplitPreviewPosition(left) = command {
-                    self.set_split_preview_position(left);
+                if let MenuCommand::SplitPreviewPosition(position) = command {
+                    self.set_split_preview_position(position);
+                }
+            }
+            MenuTarget::OutlinePosition => {
+                if let MenuCommand::OutlinePosition(right) = command {
+                    self.set_outline_position(right);
                 }
             }
             MenuTarget::TextWidth => {
@@ -476,6 +538,7 @@ impl App {
             },
             MenuTarget::ThemeFile(dark, index) => match command {
                 MenuCommand::EditTheme => self.edit_theme(dark, index),
+                MenuCommand::DeleteTheme => self.ask_delete_theme(dark, index),
                 MenuCommand::Reveal => {
                     if let Some(path) = self.theme_file(dark, index) {
                         self.reveal_in_file_manager(&path);
@@ -536,7 +599,9 @@ impl App {
             MenuTarget::CommitMore => self.run_commit_more_command(command),
             // 按弹出菜单时记下的那份储藏找：菜单开着的时候储藏的编号可能已经变了。
             MenuTarget::StashRow(_) | MenuTarget::StashList => {
-                if let MenuCommand::GitStashOp(op, i) = command
+                if command == MenuCommand::GitDropAllStashes {
+                    self.confirm_drop_all_stashes();
+                } else if let MenuCommand::GitStashOp(op, i) = command
                     && let Some(stash) = menu.stashes.get(i).cloned()
                 {
                     self.run_stash_op(op, stash);
@@ -640,11 +705,17 @@ impl App {
         }
 
         match command {
+            MenuCommand::GitAction(Action::GitShowLog) => {
+                if let Some(root) = path.as_deref().and_then(|path| self.git_root_at(path)) {
+                    self.git_show_log_for(root);
+                }
+            }
             MenuCommand::FileHistory => {
                 if let Some(path) = &path {
                     self.git_file_history(path);
                 }
             }
+            MenuCommand::GitIgnore(file, kind) => self.git_ignore(&target, file, kind),
             MenuCommand::CompareWithBranch => {
                 if let Some(path) = path {
                     self.open_compare_branch_picker(path);
@@ -816,6 +887,7 @@ impl App {
         if selection.len() > 1 && selection.contains(&id) {
             match command {
                 MenuCommand::Close => return self.close_tabs(selection),
+                MenuCommand::MoveToNewWindow => return self.move_tabs_to_new_window(&selection),
                 MenuCommand::CloseOthers => {
                     let ids = docs
                         .iter()
@@ -829,6 +901,8 @@ impl App {
         }
 
         match command {
+            MenuCommand::CompareWithActive => self.compare_with_active(id),
+            MenuCommand::CompareWithTab(i) => self.compare_with_tab(i, id),
             MenuCommand::FileHistory => {
                 if let Some(path) = path {
                     self.git_file_history(&path);
@@ -849,7 +923,13 @@ impl App {
                     self.confirm_commit_rollback(vec![path]);
                 }
             }
+            MenuCommand::GitIgnore(file, kind) => {
+                if let Some(path) = path {
+                    self.git_ignore(&path, file, kind);
+                }
+            }
             MenuCommand::Close => self.close_tab(index),
+            MenuCommand::MoveToNewWindow => self.move_tabs_to_new_window(&[id]),
             MenuCommand::SplitRight | MenuCommand::SplitDown => {
                 self.activate_tab(index);
                 let down = command == MenuCommand::SplitDown;
@@ -891,12 +971,12 @@ impl App {
                 self.close_tabs(ids);
             }
             MenuCommand::CopyPath | MenuCommand::CopyRelativePath => {
-                if let Some(path) = path {
+                if let Some(path) = self.document_file_target(id).map(Path::to_owned) {
                     self.copy_path(&path, command == MenuCommand::CopyRelativePath);
                 }
             }
             MenuCommand::CopyFileName => {
-                if let Some(path) = path {
+                if let Some(path) = self.document_file_target(id).map(Path::to_owned) {
                     self.copy_file_names(&[path]);
                 }
             }
@@ -906,7 +986,7 @@ impl App {
                 }
             }
             MenuCommand::Reveal => {
-                if let Some(path) = path {
+                if let Some(path) = self.document_reveal_path(id).map(Path::to_owned) {
                     self.reveal_in_file_manager(&path);
                 }
             }
@@ -1113,6 +1193,7 @@ impl App {
             error: None,
             rename: Some((path.to_path_buf(), expanded)),
             contents: None,
+            save: None,
         });
         self.focus = Focus::Prompt;
         self.ime.field_preedit.clear();

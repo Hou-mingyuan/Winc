@@ -5,8 +5,6 @@ use winc_editor::EntryKind;
 
 use super::*;
 use crate::app::status::breadcrumb::{FolderEntry, folder_entries};
-use crate::app::status::motion::STATUS_SLIDE;
-use std::time::Duration;
 
 #[test]
 fn every_crumb_opens_the_folder_it_names() {
@@ -112,6 +110,45 @@ fn every_crumb_opens_the_folder_it_names() {
 }
 
 #[test]
+fn diff_crumbs_open_the_compared_files_folder() {
+    use crate::app::input::context_menu::PopupRow;
+    use winc_editor::diff_view::{DiffSide, DiffView};
+
+    let dir = search_folder("breadcrumb-diff");
+    let mut app = app_with(&dir, false);
+    let root = &app.editor.workspace.as_ref().unwrap().root;
+    let path = root.join("src/main.rs");
+    let neighbor = root.join("src/config.rs");
+    let root_file = root.join("a.txt");
+    let language = winc_syntax::detect("main.rs");
+    for (old, new) in [
+        (Some(root_file.clone()), Some(path.clone())),
+        (Some(path.clone()), None),
+    ] {
+        let view = DiffView::new(
+            DiffSide::new("old", "old\n", old, language),
+            DiffSide::new("new", "new\n", new, language),
+        );
+        app.editor.show_diff("main.rs", view);
+        assert!(app.editor.active().unwrap().path.is_none());
+        paint(&mut app);
+
+        let (rect, _) = *app.hits.crumbs.last().unwrap();
+        click(&mut app, (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+        let menu = app.popup().expect("差异文件的路径应当打开目录菜单");
+        let rows = &menu.levels[0].rows;
+        assert!(rows.iter().any(
+            |row| matches!(row, PopupRow::Entry { path: entry, checked: true, .. } if entry == &path)
+        ));
+        assert!(rows.iter().any(
+            |row| matches!(row, PopupRow::Entry { path, dir: false, .. } if path == &neighbor)
+        ));
+        app.dismiss_popup();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn config_files_show_and_copy_the_key_under_the_caret() {
     let dir = std::env::temp_dir().join(format!("winc-keypath-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -141,106 +178,6 @@ fn config_files_show_and_copy_the_key_under_the_caret() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：状态栏上的更新按钮。
-///
-/// 依次截取：找到新版本、悬停在按钮上、从「更新」变成百分比的途中（120 ms）、下载到 42%、
-/// 装好了、失败了；深色配色下再截找到新版本和下载中。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_update_button() {
-    use crate::winc::UpdateState;
-    for dark in [false, true] {
-        let dir = sample_folder("status-update-shot");
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        let tag = if dark { "dark" } else { "light" };
-        *app.link.shared.update.borrow_mut() = Some("0.1.560".into());
-        shoot(&mut app, &format!("update-{tag}-found"));
-        let set = |app: &mut App, state| *app.link.shared.update_state.borrow_mut() = state;
-        set(&mut app, UpdateState::Downloading("0.1.560".into(), 42));
-        shoot(&mut app, &format!("update-{tag}-downloading"));
-        if !dark {
-            set(&mut app, UpdateState::Found("0.1.560".into()));
-            paint(&mut app);
-            let rect = (app.hits.status.iter())
-                .find(|(_, i)| *i == StatusItem::Update)
-                .unwrap()
-                .0;
-            app.on_mouse_move(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-            shoot(&mut app, "update-light-hover");
-            app.on_mouse_move(10.0, 10.0);
-            app.status.motion.animate_without_window = true;
-            set(&mut app, UpdateState::Downloading("0.1.560".into(), 0));
-            paint(&mut app);
-            app.status.motion.freeze(Duration::from_millis(120));
-            shoot(&mut app, "update-light-to-progress-120");
-            app.status.motion.freeze(STATUS_SLIDE);
-            app.status.motion.settle();
-            app.status.motion.animate_without_window = false;
-            set(&mut app, UpdateState::Ready("0.1.560".into()));
-            shoot(&mut app, "update-light-ready");
-            set(&mut app, UpdateState::InstallFailed("网络连接中断".into()));
-            shoot(&mut app, "update-light-failed");
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// 截图：状态栏右侧各项的过渡。
-///
-/// 依次截取：未打开文件时；打开文件后各项出现途中（60 ms、120 ms）；选中文字后光标位置一项
-/// 变宽、新文字淡入的途中（160 ms）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_status_motion() {
-    let dir = sample_folder("status-motion");
-    let path = dir.join("notes.txt");
-    std::fs::write(&path, "hello world\n".repeat(40)).unwrap();
-    let mut app = app_with(&dir, false);
-    app.status.motion.animate_without_window = true;
-    shoot(&mut app, "status-motion-empty");
-
-    app.open_path(&path);
-    paint(&mut app);
-    for ms in [60, 120] {
-        app.status.motion.freeze(Duration::from_millis(ms));
-        shoot(&mut app, &format!("status-motion-enter-{ms}"));
-    }
-    app.status.motion.freeze(STATUS_SLIDE);
-    app.status.motion.settle();
-
-    app.select(0, 300);
-    paint(&mut app);
-    app.status.motion.freeze(Duration::from_millis(160));
-    shoot(&mut app, "status-motion-select-160");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截取四种提示条：信息、完成、警告、出错，浅色与深色各一组。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_notice_kinds() {
-    use crate::app::NoticeKind;
-    for dark in [false, true] {
-        let dir = sample_folder("notice-kinds-shot");
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        let tag = if dark { "dark" } else { "light" };
-        for (kind, name, message) in [
-            (NoticeKind::Info, "info", "不同主机之间不能移动，已改为复制"),
-            (NoticeKind::Done, "done", "已下载「short.rs」"),
-            (
-                NoticeKind::Warning,
-                "warning",
-                "仓库中更改的文件过多，仅显示前 5000 个",
-            ),
-            (NoticeKind::Error, "error", "无法保存「short.rs」：磁盘已满"),
-        ] {
-            app.notices.clear();
-            app.notify(kind, message);
-            shoot(&mut app, &format!("notice-{tag}-{name}"));
-        }
-    }
 }
 
 /// 回归：工作区内的长路径占满状态栏左侧，消息被截短或不显示。
@@ -286,4 +223,31 @@ fn long_crumbs_fold_to_keep_the_message() {
     paint(&mut app);
     assert_eq!(shown(&app), (before, edge));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 窗口中画出的状态栏菜单附在状态栏上方，不遮挡状态栏和其中的路径；目录放不下时菜单限在
+/// 状态栏上方的空间内，其余的滚动。
+#[test]
+fn status_bar_menus_sit_above_the_status_bar() {
+    let dir = search_folder("crumb-above");
+    for i in 0..80 {
+        std::fs::write(dir.join(format!("f{i:02}.txt")), "x").unwrap();
+    }
+    let mut app = app_with(&dir, false);
+    let root = app.editor.workspace.as_ref().unwrap().root.clone();
+    app.open_path(&root.join("src/main.rs"));
+    paint(&mut app);
+    let bar = app.layout.status;
+
+    app.open_crumb_menu(0);
+    paint(&mut app);
+    let level = &app.popup().unwrap().levels[0];
+    assert!(level.rect.bottom() <= bar.y, "{:?} {bar:?}", level.rect);
+    assert!(level.content > level.rect.h, "放不下的部分滚动");
+    app.dismiss_popup();
+
+    app.open_line_ending_menu();
+    paint(&mut app);
+    let rect = app.popup().unwrap().levels[0].rect;
+    assert!(rect.bottom() <= bar.y, "{rect:?} {bar:?}");
 }

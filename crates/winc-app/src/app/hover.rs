@@ -45,6 +45,11 @@ pub enum Hover {
     MarkdownLinkText(usize),
     /// 可编辑的 Markdown 预览中图片的把手。
     ImageHandle,
+    /// Markdown 预览中拖动把手上方或下方的插入块按钮。
+    MarkdownInsert(
+        preview::markdown::drag::Element,
+        preview::markdown::drag::InsertSide,
+    ),
     /// Markdown 预览左侧的标题指示条或展开的标题列表。
     MarkdownToc(crate::app::preview::markdown::TocTarget),
     /// PDF 预览右下角工具栏上的按钮。
@@ -160,6 +165,7 @@ impl Hover {
                 | Hover::Status(
                     StatusItem::Position
                         | StatusItem::Terminal
+                        | StatusItem::OtherTerminal
                         | StatusItem::GitPanel
                         | StatusItem::Remote
                         | StatusItem::Notices
@@ -167,6 +173,7 @@ impl Hover {
                         | StatusItem::Settings
                 )
                 | Hover::StatusMessage
+                | Hover::Start(StartAction::Recent(_) | StartAction::RecentFile(_))
                 | Hover::TreeMore
                 | Hover::GitPanel(
                     git::panel::PanelHit::ToEditor
@@ -184,6 +191,7 @@ impl Hover {
                 | Hover::ViewTab(_)
                 | Hover::Outline(OutlineTarget::FoldAll)
                 | Hover::MarkdownToc(preview::markdown::TocTarget::Pin)
+                | Hover::MarkdownInsert(..)
                 | Hover::MarkdownLink(_)
                 | Hover::MarkdownLinkText(_)
                 | Hover::Search(_)
@@ -214,6 +222,7 @@ impl Hover {
                     git::log::LogTarget::CopyOid
                         | git::log::LogTarget::Refresh
                         | git::log::LogTarget::DetailsToggle
+                        | git::log::LogTarget::FilesFoldAll
                         | git::log::LogTarget::Avatar(_)
                         | git::log::LogTarget::Row(_)
                         | git::log::LogTarget::File(_)
@@ -222,7 +231,12 @@ impl Hover {
                 )
                 | Hover::Blame(_)
                 | Hover::InlineBlame(_)
-                | Hover::PickerPart(PickerPart::Pull | PickerPart::Push | PickerPart::Fetch)
+                | Hover::PickerPart(
+                    PickerPart::Pull
+                        | PickerPart::Push
+                        | PickerPart::Fetch
+                        | PickerPart::DockPlaces
+                )
                 | Hover::Combined(
                     git::combined::CombinedHit::OpenFile(_)
                         | git::combined::CombinedHit::OpenDiff(_)
@@ -237,6 +251,7 @@ impl Hover {
                         | CommitTarget::History(HistoryTarget::Log | HistoryTarget::Commit(_))
                         | CommitTarget::Sync
                         | CommitTarget::Location
+                        | CommitTarget::StashDropAll
                         | CommitTarget::WorktreeNew
                         | CommitTarget::WorktreeMenu(_)
                         | CommitTarget::Refresh
@@ -272,6 +287,7 @@ impl Hover {
                         | DiffTarget::Collapse
                         | DiffTarget::FilesToggle
                         | DiffTarget::FilesLayout
+                        | DiffTarget::FilesFoldAll
                         | DiffTarget::File(_)
                         | DiffTarget::Revert(_)
                         | DiffTarget::Include(_)

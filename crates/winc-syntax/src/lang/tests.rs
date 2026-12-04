@@ -75,8 +75,9 @@ fn dockerfile_directives_are_keywords_only_for_dockerfile() {
     // Dockerfile 指令不属于 Shell 和 Makefile。
     for file in ["build.sh", "Makefile"] {
         assert!(!has(file, "FROM") && !has(file, "RUN"), "{file}");
-        assert!(has(file, "then"), "{file}");
     }
+    assert!(has("build.sh", "then"));
+    assert!(!has("Makefile", "then"));
 }
 
 #[test]
@@ -164,7 +165,7 @@ fn keyword_tables_cover_common_words() {
     for word in ["until", "select", "declare", "break"] {
         assert!(has("a.sh", word), "Shell: {word}");
     }
-    for word in ["ifeq", "endif", "include", "define", "then"] {
+    for word in ["ifeq", "endif", "include", "define", "export"] {
         assert!(has("Makefile", word), "Makefile: {word}");
     }
     assert!(!has("a.sh", "ifeq"));
@@ -190,6 +191,7 @@ fn detects_common_languages_and_names() {
         ("a.R", "R"),
         ("main.dart", "Dart"),
         ("build.zig", "Zig"),
+        ("main.jai", "Jai"),
         ("Main.hs", "Haskell"),
         ("mix.exs", "Elixir"),
         ("a.erl", "Erlang"),
@@ -347,6 +349,15 @@ fn every_markdown_extension_is_detected() {
     for name in ["a.md", "a.markdown", "a.mdown", "a.mkd", "a.mkdn", "A.MD"] {
         assert_eq!(detect(name).id, "markdown", "{name}");
     }
+}
+
+/// 认得出的扩展名优先于文件名开头，文件名开头只在扩展名认不出时使用。
+#[test]
+fn known_extensions_take_precedence_over_name_prefixes() {
+    assert_eq!(detect("Dockerfile.md").id, "markdown");
+    assert_eq!(detect("Dockerfile.yml").id, "yaml");
+    assert_eq!(detect("Dockerfile.dev").id, "dockerfile");
+    assert_eq!(detect(".env.local").id, "dotenv");
 }
 
 #[test]

@@ -6,6 +6,8 @@ terminal-maximize-panel = Maximize panel
 terminal-restore-panel = Restore panel
 terminal-hide-panel = Hide terminal panel
 terminal-show-panel = Show terminal panel
+terminal-hide-other-panel = Hide the other terminal panel
+terminal-show-other-panel = Show the other terminal panel
 terminal-move-to-editor = Move terminal to editor area
 terminal-move-to-panel = Move terminal to panel
 terminal-tab-default-name = Terminal
@@ -36,6 +38,7 @@ terminal-quoted-command = “{ $command }”
 terminal-command-failed = { $name } failed with exit code { $code } ({ $duration })
 terminal-command-finished = { $name } finished ({ $duration })
 terminal-command-copied = Command copied
+terminal-output-restored = Output from the previous session
 terminal-no-failed-commands = No failed commands
 terminal-no-error-location = No file locations found in the last failed command’s output
 terminal-error-position = Error { $index }/{ $total }: { common-key-enter } Open
@@ -113,7 +116,18 @@ terminal-python-confirm = Load this project’s Python environment in terminals?
 terminal-python-confirm-detail = The environment is at { $path }. Once loaded, its programs run ahead of system commands with the same name. Load it only if you trust this project.
 terminal-python-confirm-action = Load
 terminal-python-confirm-decline = Don’t Load
+terminal-python-placeholder = Select a Python interpreter or enter its path…
+terminal-python-count = { $count ->
+    [one] 1 interpreter
+   *[other] { $count } interpreters
+}
+terminal-python-none = No matching interpreters
+terminal-python-auto = Automatic
+terminal-python-auto-detail = The project’s virtual environment, uv or Poetry; otherwise the system interpreter
+terminal-python-chosen = Python interpreter: { $name }
+terminal-python-remote = Selecting a Python interpreter isn’t supported for remote folders
 terminal-run-config-problem = Run configurations (.winc/run.json): { $problem }
+terminal-run-config-problem-in = Run configurations in “{ $folder }” (.winc/run.json): { $problem }
 terminal-run-create-failed = Couldn’t create run configurations: { $error }
 terminal-run-add = Add Run Configuration
 terminal-run-remote = Folders on a remote host have no run configurations

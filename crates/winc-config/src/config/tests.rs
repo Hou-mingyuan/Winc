@@ -27,10 +27,10 @@ fn auto_pair_switches_round_trip_independently() {
         }
     }
 
-    let (config, problems) = Config::parse(r#"{"editor":{"autoPairParentheses":"false"}}"#);
+    let (config, problems) = Config::parse(r#"{"editor":{"autoPairBrackets":"false"}}"#);
     assert_eq!(config, Config::default());
     assert_eq!(problems.len(), 1);
-    assert!(problems[0].contains(AutoPair::Parentheses.key()));
+    assert!(problems[0].contains(AutoPair::Brackets.key()));
 }
 
 /// `editor.autoSave` 读三个取值，也读早先版本的开关。
@@ -71,6 +71,34 @@ fn smooth_caret_movement_reads_its_values() {
     let (config, problems) = Config::parse(r#"{"editor":{"smoothCaretMovement":"smooth"}}"#);
     assert_eq!(config.smooth_caret_movement, None);
     assert!(!problems.is_empty());
+}
+
+/// `tree.sortOrder` 读 `name` 和 `modified`，缺省为默认（`Name`），其他值报告问题并忽略。
+#[test]
+fn tree_sort_order_reads_its_values_and_defaults_to_name() {
+    let (empty, problems) = Config::parse("{}");
+    assert!(problems.is_empty());
+    assert_eq!(empty.tree_sort_order, None);
+    assert_eq!(
+        empty.tree_sort_order.unwrap_or_default(),
+        TreeSortOrder::Name
+    );
+
+    for (value, expected) in [
+        ("name", TreeSortOrder::Name),
+        ("modified", TreeSortOrder::Modified),
+    ] {
+        let text = format!(r#"{{"tree":{{"sortOrder":"{value}"}}}}"#);
+        let (config, problems) = Config::parse(&text);
+        assert!(problems.is_empty(), "{value}: {problems:?}");
+        assert_eq!(config.tree_sort_order, Some(expected));
+        assert_eq!(Config::parse(&config.to_json()), (config, Vec::new()));
+    }
+
+    let (config, problems) = Config::parse(r#"{"tree":{"sortOrder":"size"}}"#);
+    assert_eq!(config.tree_sort_order, None);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("tree.sortOrder"), "{problems:?}");
 }
 
 /// `editor.findInFiles` 读 `sidebar` 和 `dialog`，其他值报告问题并忽略。
@@ -124,21 +152,6 @@ fn terminal_cursor_settings_round_trip_and_reject_invalid_values() {
 }
 
 #[test]
-fn terminal_application_priority_is_optional_and_round_trips() {
-    assert_eq!(Config::default().terminal_application_priority, None);
-    for enabled in [true, false] {
-        let text = format!(r#"{{"terminal":{{"applicationPriority":{enabled}}}}}"#);
-        let (config, problems) = Config::parse(&text);
-        assert!(problems.is_empty());
-        assert_eq!(config.terminal_application_priority, Some(enabled));
-        assert_eq!(Config::parse(&config.to_json()).0, config);
-    }
-    let (config, problems) = Config::parse(r#"{"terminal":{"applicationPriority":"true"}}"#);
-    assert_eq!(config.terminal_application_priority, None);
-    assert!(!problems.is_empty());
-}
-
-#[test]
 fn empty_and_partial_configs_fall_back_to_defaults() {
     let (config, problems) = Config::parse("{}");
     assert_eq!(config, Config::default());
@@ -157,6 +170,7 @@ fn reads_every_field() {
                 "editor": {
                     "font": "Helvetica Neue",
                     "size": 14.5,
+                    "lineHeight": 1.5,
                     "tabWidth": 2
                 },
                 "ui": {
@@ -177,6 +191,7 @@ fn reads_every_field() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(config.editor_font.as_deref(), Some("Helvetica Neue"));
     assert_eq!(config.editor_size, Some(14.5));
+    assert_eq!(config.editor_line_height, Some(1.5));
     assert_eq!(config.tab_width, Some(2));
     assert_eq!(
         config.ui_font.as_deref(),
@@ -233,6 +248,14 @@ fn bad_values_are_reported_and_ignored() {
     assert!(why[0].contains("超出界面缩放范围（70–200）"), "{why:?}");
     let (zoom, why) = Config::parse(r#"{"ui": {"zoom": 117.5}}"#);
     assert_eq!((zoom.ui_zoom, why.len()), (Some(118), 0));
+    // 请求头：名称不是记号、值为空或带换行的逐项忽略，其余照用。
+    let (headers, why) = Config::parse(
+        r#"{"ai": {"headers": {
+            "X-Session": " s1 ", "a b": "v", "X-Empty": " ", "X-Split": "a\nb"
+        }}}"#,
+    );
+    let kept = BTreeMap::from([("X-Session".to_owned(), "s1".to_owned())]);
+    assert_eq!((headers.ai_headers, why.len()), (kept, 3), "{why:?}");
     assert!(
         problems
             .iter()
@@ -364,20 +387,26 @@ fn extension_languages_are_normalised_and_checked() {
 }
 
 #[test]
-fn project_configs_only_read_the_format_section() {
+fn project_configs_only_read_the_format_and_files_sections() {
     let (config, problems) = Config::parse_project(
         r#"{
                 "format": { "onSave": true, "commands": { "TypeScript": "biome format --stdin-file-path={file}" } },
+                "files": { "exclude": ["**/.vscode", 3] },
                 "editor": { "size": 30 }
             }"#,
     );
+    assert_eq!(config.files_exclude, Some(vec!["**/.vscode".to_owned()]));
     assert_eq!(config.format_on_save, Some(true));
     assert_eq!(
         config.format_commands.get("typescript").map(String::as_str),
         Some("biome format --stdin-file-path={file}")
     );
     assert_eq!(config.editor_size, None, "项目改不了编辑器的字号");
-    assert_eq!(problems, ["项目设置仅支持 format，已忽略 editor"]);
+    let expected = [
+        "项目设置仅支持 format 和 files，已忽略 editor",
+        "files.exclude 中的项应为字符串，已忽略",
+    ];
+    assert_eq!(problems, expected);
     assert!(!Config::parse_project("[]").1.is_empty());
 
     let dir = std::env::temp_dir().join(format!("winc-project-config-{}", std::process::id()));
@@ -419,8 +448,10 @@ fn round_trips_through_json() {
     let config = Config {
         editor_font: Some("Menlo".to_string()),
         editor_size: Some(14.0),
+        editor_line_height: Some(1.6),
         editor_font_weight: Some(500),
         editor_font_ligatures: Some(true),
+        editor_italic_comments: Some(false),
         editor_rulers: vec![80, 120],
         render_line_endings: Some(true),
         cursor_style: Some(CursorStyle::Underline),
@@ -441,6 +472,7 @@ fn round_trips_through_json() {
         hot_exit: Some(false),
         confirm_close: Some(true),
         quit_on_last_window_close: Some(true),
+        close_when_empty: Some(true),
         restore_folder: Some(false),
         new_file_on_startup: Some(true),
         default_language: Some("markdown".to_string()),
@@ -456,6 +488,7 @@ fn round_trips_through_json() {
         minimap: Some(true),
         mark_unsaved_changes: Some(true),
         outline: Some(false),
+        outline_right: Some(true),
         render_whitespace: Some(RenderWhitespace::Trailing),
         bracket_pair_guides: Some(BracketGuides::Active),
         bracket_pair_guides_horizontal: Some(BracketGuides::All),
@@ -465,6 +498,7 @@ fn round_trips_through_json() {
         line_numbers: Some(false),
         status_bar: Some(false),
         full_tab_names: Some(false),
+        close_tab_on_double_click: Some(true),
         restore_window: Some(false),
         theme: Some(ThemeChoice::Dark),
         light_theme: Some("paper".to_string()),
@@ -472,10 +506,11 @@ fn round_trips_through_json() {
         language: Some(LocaleChoice::Fixed(winc_i18n::Locale::EnUs)),
         markdown_remote_images: Some(false),
         markdown_text_width: Some(TextWidth::Wide),
-        split_preview_left: Some(true),
+        split_preview_position: Some(SplitPosition::Top),
         markdown_font: Some("LXGW Neo XiHei".to_string()),
         markdown_size: Some(14.0),
         markdown_line_numbers: Some(false),
+        markdown_outline: Some(false),
         markdown_drag: Some(true),
         markdown_shortcuts: Some(false),
         markdown_focus: Some(true),
@@ -484,11 +519,13 @@ fn round_trips_through_json() {
         markdown_image_folder: Some("${filename}.assets".to_string()),
         markdown_image_name: Some("${date}".to_string()),
         latex_path: Some("/Library/TeX/texbin/latexmk".to_string()),
+        latex_focus: Some(true),
         update_auto_check: Some(false),
         confirm_drag_and_drop: Some(false),
         compact_folders: Some(false),
         preview_on_click: Some(true),
         tree_auto_reveal: Some(false),
+        tree_sort_order: Some(TreeSortOrder::Modified),
         external_terminal: Some("test-terminal".to_string()),
         vim_enabled: Some(true),
         vim_clipboard: Some(VimClipboard::Always),
@@ -517,6 +554,7 @@ fn round_trips_through_json() {
         terminal_shell: Some("wsl.exe -d Ubuntu".to_owned()),
         terminal_shell_integration: Some(false),
         terminal_confirm_close: Some(false),
+        terminal_restore_output: Some(false),
         terminal_prompt: Some(false),
         terminal_copy_on_select: Some(true),
         terminal_right_click: Some(TerminalRightClick::CopyOrPaste),
@@ -531,6 +569,7 @@ fn round_trips_through_json() {
         git_remember_credentials: Some(false),
         git_trust_all_repositories: Some(true),
         system_proxy: Some(false),
+        network_proxy: Some("socks5h://proxy.example:1080".to_owned()),
         git_inline_blame: Some(false),
         git_commit_history: Some(true),
         git_line_counts: Some(false),
@@ -549,7 +588,7 @@ fn round_trips_through_json() {
             ("devbox:2222:/home/me".to_string(), r"Z:\".to_string()),
             ("me@build:/".to_string(), "~/mnt/build".to_string()),
         ]),
-        keymap: Some("vscode".to_owned()),
+        keymap: Some("eclipse".to_owned()),
         shortcuts: [
             ("quickOpen".to_owned(), vec!["cmd+p".to_owned()]),
             ("format".to_owned(), Vec::new()),
@@ -562,6 +601,9 @@ fn round_trips_through_json() {
         ai_model: Some("qwen3".to_string()),
         ai_api_key: Some("sk-test".to_string()),
         ai_timeout: Some(120),
+        ai_verify_certificate: Some(false),
+        ai_headers: BTreeMap::from([("x-opencode-session".into(), "winc".into())]),
+        files_exclude: Some(vec![".git".to_string(), "!.github".to_string()]),
         format_on_save: Some(false),
         format_on_save_exclude: vec!["markdown".to_string(), "yaml".to_string()],
         format_commands: BTreeMap::from([(
@@ -1017,10 +1059,10 @@ fn a_setting_can_be_checked_and_unset_by_name() {
     assert_eq!(same, config);
 }
 
-/// 写有接口密钥的配置文件只有本人可以读写；没有密钥时保持原有的权限。
+/// 写有接口密钥或代理地址的配置文件只有本人可以读写；都没有时保持原有的权限。
 #[cfg(unix)]
 #[test]
-fn a_config_with_an_api_key_is_private() {
+fn a_config_with_credentials_is_private() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = std::env::temp_dir().join(format!("winc-config-key-{}", std::process::id()));
@@ -1043,7 +1085,55 @@ fn a_config_with_an_api_key_is_private() {
     };
     keyed.save_to(&path, &plain).unwrap();
     assert_eq!(mode(&path), 0o600);
+    // 代理地址可能带着用户名和密码。
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let proxied = Config {
+        network_proxy: Some("http://u:p@proxy.example:8080".into()),
+        ..plain.clone()
+    };
+    proxied.save_to(&path, &plain).unwrap();
+    assert_eq!(mode(&path), 0o600);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 代理地址：协议省略时补上 HTTP 并且必须写端口，末尾可以带 `/`；无效的地址留在配置中供修改，
+/// 报告的问题不带地址本身。
+#[test]
+fn proxy_addresses_are_checked_and_bare_ones_use_http() {
+    for (address, used) in [
+        ("127.0.0.1:7890", "http://127.0.0.1:7890"),
+        ("http://127.0.0.1:7890/", "http://127.0.0.1:7890/"),
+        ("https://proxy.example", "https://proxy.example"),
+        (
+            "socks5h://u:p%40ss@[::1]:1080",
+            "socks5h://u:p%40ss@[::1]:1080",
+        ),
+    ] {
+        assert_eq!(Config::proxy_address(address).as_deref(), Some(used));
+    }
+    for address in [
+        "",
+        "proxy.example",
+        "http://:8080",
+        "gopher://proxy.example:70",
+        "http://proxy.example:0",
+        "http://proxy.example:65536",
+        "http://proxy.example:80/path",
+        "http://proxy.example:80?query",
+        "https://user:secret@",
+        "http://[bad]:80",
+        "http://proxy.example:80 ",
+    ] {
+        assert_eq!(Config::proxy_address(address), None, "{address}");
+    }
+
+    let (config, problems) = Config::parse(r#"{"network":{"proxy":"https://user:secret@"}}"#);
+    assert_eq!(
+        config.network_proxy.as_deref(),
+        Some("https://user:secret@")
+    );
+    assert_eq!(problems.len(), 1);
+    assert!(!problems[0].contains("secret"));
 }
 
 /// 长行参考线的列：整数且在范围内的项按出现的顺序保留，重复的只留一个，其余的项忽略并逐项报告。
@@ -1063,22 +1153,28 @@ fn rulers_keep_valid_columns_in_order() {
 fn split_preview_position_defaults_to_right_and_round_trips() {
     let (unset, problems) = Config::parse("{}");
     assert!(problems.is_empty());
-    assert_eq!(unset.split_preview_left, None);
-    assert!(!unset.split_preview_left.unwrap_or_default());
+    assert_eq!(unset.split_preview_position, None);
+    assert_eq!(
+        unset.split_preview_position.unwrap_or_default(),
+        SplitPosition::Right
+    );
     assert!(!unset.to_json().contains("splitPreviewPosition"));
 
-    for (value, left) in [("right", false), ("left", true)] {
+    for (value, position) in ["right", "left", "bottom", "top"]
+        .iter()
+        .zip(SplitPosition::ALL)
+    {
         let json = format!(r#"{{"markdown":{{"splitPreviewPosition":"{value}"}}}}"#);
         let (config, problems) = Config::parse(&json);
         assert!(problems.is_empty());
-        assert_eq!(config.split_preview_left, Some(left));
+        assert_eq!(config.split_preview_position, Some(position));
         let saved = config.to_json();
         assert!(saved.contains(&format!(r#""splitPreviewPosition": "{value}""#)));
         assert_eq!(Config::parse(&saved), (config, Vec::new()));
     }
 
-    let (invalid, problems) = Config::parse(r#"{"markdown":{"splitPreviewPosition":"bottom"}}"#);
-    assert_eq!(invalid.split_preview_left, None);
+    let (invalid, problems) = Config::parse(r#"{"markdown":{"splitPreviewPosition":"below"}}"#);
+    assert_eq!(invalid.split_preview_position, None);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("markdown.splitPreviewPosition"));
 }

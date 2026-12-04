@@ -23,12 +23,23 @@ pub fn text_width_label(choice: winc_config::TextWidth) -> &'static str {
     }
 }
 
-/// 返回「分栏预览位置」中选项 `left` 对应的名称。
-pub fn split_preview_position_label(left: bool) -> &'static str {
-    if left {
-        t!("settings-split-preview-position-left")
+/// 返回「分栏预览位置」中选项 `position` 对应的名称。
+pub fn split_preview_position_label(position: winc_config::SplitPosition) -> &'static str {
+    use winc_config::SplitPosition::{Bottom, Left, Right, Top};
+    match position {
+        Right => t!("settings-split-preview-position-right"),
+        Left => t!("settings-split-preview-position-left"),
+        Bottom => t!("settings-split-preview-position-bottom"),
+        Top => t!("settings-split-preview-position-top"),
+    }
+}
+
+/// 返回「大纲位置」设置中选项的名字：`right` 为编辑区右侧，否则为侧栏。
+pub fn outline_position_label(right: bool) -> &'static str {
+    if right {
+        t!("settings-outline-position-right")
     } else {
-        t!("settings-split-preview-position-right")
+        t!("settings-outline-position-sidebar")
     }
 }
 
@@ -88,6 +99,16 @@ pub fn drop_folder_label(choice: winc_config::FolderDrop) -> &'static str {
         Ask => t!("settings-git-open-worktree-ask"),
         Add => t!("settings-drop-folder-add"),
         Open => t!("settings-drop-folder-open"),
+    }
+}
+
+/// 返回文件树「排序方式」设置中选项 `choice` 的名字。
+pub fn tree_sort_order_label(choice: winc_config::TreeSortOrder) -> &'static str {
+    use winc_config::TreeSortOrder::{Modified, Name};
+
+    match choice {
+        Name => t!("settings-tree-sort-order-name"),
+        Modified => t!("settings-tree-sort-order-modified"),
     }
 }
 
@@ -213,12 +234,18 @@ pub fn vim_key_owner_label(vim: bool) -> &'static str {
 pub(super) fn auto_pair_label(pair: winc_config::AutoPair) -> &'static str {
     use winc_config::AutoPair::*;
     match pair {
-        Parentheses => t!("settings-auto-pair-parentheses"),
-        SquareBrackets => t!("settings-auto-pair-square-brackets"),
-        Braces => t!("settings-auto-pair-braces"),
-        DoubleQuotes => t!("settings-auto-pair-double-quotes"),
-        SingleQuotes => t!("settings-auto-pair-single-quotes"),
-        Backticks => t!("settings-auto-pair-backticks"),
+        Brackets => t!("settings-auto-pair-brackets"),
+        Quotes => t!("settings-auto-pair-quotes"),
         Cjk => t!("settings-auto-pair-cjk"),
+    }
+}
+
+/// 返回自动配对字符组的说明。
+pub(super) fn auto_pair_desc(pair: winc_config::AutoPair) -> &'static str {
+    use winc_config::AutoPair::*;
+    match pair {
+        Brackets => t!("settings-auto-pair-brackets-desc"),
+        Quotes => t!("settings-auto-pair-quotes-desc"),
+        Cjk => t!("settings-auto-pair-cjk-desc"),
     }
 }

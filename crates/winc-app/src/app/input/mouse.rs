@@ -6,6 +6,7 @@
 mod click;
 mod drag;
 mod regions;
+mod shortcut;
 mod target;
 mod text_drag;
 
@@ -45,6 +46,7 @@ impl App {
         }
         // 「未提交的更改」中按下时交给了某一段：松开也交给它。
         if self.combined_mouse_up(button) {
+            self.finish_press(button);
             return;
         }
         // 拖动标签时悬停目标被清除，松开后重新判断鼠标下方的部件。
@@ -127,6 +129,7 @@ impl App {
             self.refresh_pointer_hover();
         }
         self.update_cursor_icon();
+        self.finish_press(button);
     }
 
     /// (`x`, `y`) 处是否盖着浮在编辑区和面板上面的东西：提示框、菜单、表单对话框、设置和命令
@@ -161,15 +164,25 @@ impl App {
         let search =
             self.search_dialog_part_at(x, y).is_some() || self.docked_part_at(x, y).is_some();
         if search && !self.covered_by_overlay(x, y) {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, lines) => -lines * 3.0 * crate::app::PICKER_ROW,
+            let (dx, dy) = match delta {
+                MouseScrollDelta::LineDelta(cols, lines) => {
+                    let line = 3.0 * crate::app::PICKER_ROW;
+                    (cols * line, -lines * line)
+                }
                 MouseScrollDelta::PixelDelta(p) => {
                     let scale =
                         (self.frame.renderer.as_ref()).map_or(1.0, |renderer| renderer.scale());
-                    -(p.y as f32) / scale
+                    (p.x as f32 / scale, -(p.y as f32) / scale)
                 }
             };
-            self.scroll_search_dialog(dy);
+            // 预览的代码上横向滚动（鼠标滚轮按住 `Shift`）滚动代码，其余滚动结果列表。
+            let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
+            let line = matches!(delta, MouseScrollDelta::LineDelta(..));
+            let shifted = on_code && self.pointer.modifiers.shift_key() && line && dx == 0.0;
+            let (dx, dy) = if shifted { (-dy, 0.0) } else { (dx, dy) };
+            if !(on_code && dx.abs() > dy.abs() && self.scroll_search_preview(dx)) {
+                self.scroll_search_dialog(dy);
+            }
             return;
         }
         let wheel = move |app: &mut App| {

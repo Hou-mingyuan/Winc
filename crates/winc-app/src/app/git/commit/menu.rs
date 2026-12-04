@@ -221,6 +221,7 @@ impl App {
             MenuCommand::CommitSignOff => self.toggle_sign_off(),
             MenuCommand::CommitCheckTodo => self.toggle_check_todo(),
             MenuCommand::CommitReformat => self.toggle_reformat(),
+            MenuCommand::CommitFix => self.toggle_commit_fix(),
             MenuCommand::CommitMessage(i) => self.use_commit_message(i),
             MenuCommand::CommitCoAuthor(i) => self.add_co_author(i),
             MenuCommand::CommitNoVerify => self.git.commit.no_verify = !self.git.commit.no_verify,
@@ -436,12 +437,14 @@ impl App {
             MenuCommand::GitRollbackFile => self.confirm_commit_rollback(vec![path]),
             MenuCommand::GitStashFiles => self.ask_stash_files(vec![path]),
             MenuCommand::CommitCheck(on) => self.set_commit_checked(&[path], on),
-            MenuCommand::GitIgnore(kind) => self.git_ignore(&path, kind),
+            MenuCommand::GitIgnore(file, kind) => self.git_ignore(&path, file, kind),
             MenuCommand::CopyPath | MenuCommand::CopyRelativePath => {
                 self.copy_path(&path, command == MenuCommand::CopyRelativePath);
             }
             MenuCommand::CopyFileName => self.copy_file_names(&[path]),
-            MenuCommand::Reveal => self.reveal_in_file_manager(&path),
+            MenuCommand::Reveal if self.local_entry_type(&path).is_some() => {
+                self.reveal_in_file_manager(&path);
+            }
             MenuCommand::RevealInTree => {
                 self.show_files();
                 self.reveal_path(&path);
