@@ -3,7 +3,6 @@
 use super::*;
 
 use crate::app::SyncState;
-use crate::app::animation::{Clock, TREE_ANIMATION};
 
 mod actions;
 mod checks;
@@ -37,15 +36,6 @@ fn deep_changes_repo(name: &str) -> Option<PathBuf> {
     }
     git_in(&dir, &["add", "-A"]);
     Some(dir)
-}
-
-/// 在 [`deep_changes_repo`] 的基础上新增一个名字很长的已暂存文件，返回仓库目录与文件名。
-fn long_name_repo(name: &str) -> Option<(PathBuf, String)> {
-    let dir = deep_changes_repo(name)?;
-    let long = "a-very-long-file-name-that-never-fits-in-the-sidebar-at-all.png".to_owned();
-    std::fs::write(dir.join("assets/pets/a").join(&long), "x").unwrap();
-    git_in(&dir, &["add", "-A"]);
-    Some((dir, long))
 }
 
 #[test]
@@ -114,34 +104,6 @@ fn right_clicking_a_changed_file_offers_diff_open_and_rollback() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 截图：悬停改动行时右端的「打开文件」「回滚」，鼠标位于「回滚」上（`commit-row-actions`）。
-#[test]
-#[ignore]
-fn shoot_commit_row_actions() {
-    let Some((mut app, root)) = git_app("git-commit-row-actions-shot", false) else {
-        return;
-    };
-    app.run_action(Action::ShowCommit);
-    paint(&mut app);
-    let main = root.join("src/main.rs");
-    let entries = app.git.status.as_ref().unwrap().entries.clone();
-    let index = entries.iter().position(|e| e.path == main).unwrap();
-    let find =
-        |app: &App, t: CommitTarget| app.hits.commit.iter().find(|(_, h)| *h == t).unwrap().0;
-    let row = find(&app, CommitTarget::File(index));
-    app.on_mouse_move(row.x + 120.0, row.y + row.h / 2.0);
-    paint(&mut app);
-    let revert = find(&app, CommitTarget::RevertFile(index));
-    app.on_mouse_move(revert.x + 4.0, revert.y + 4.0);
-    app.overlays.tooltip.since = Some(
-        std::time::Instant::now()
-            - crate::theme::TOOLTIP_DELAY
-            - crate::app::animation::TOOLTIP_FADE,
-    );
-    shoot(&mut app, "commit-row-actions");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// 截图：提交视图，深浅两套配色。
 #[test]
 #[ignore]
@@ -187,127 +149,6 @@ fn shoot_commit_view() {
     }
 }
 
-/// 截图：侧栏最窄（230）和默认宽度（300）下的提交视图，分支名很长（`commit-width-*`），检查第二、
-/// 三行和提交卡片底行没有互相压住：最窄时「修改上次提交」收进按钮的菜单。另有领先上游、没有更改时
-/// 的空状态和下一步按钮（`commit-width-clean-*`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_commit_widths() {
-    // 第三个宽度放得下底行的全部内容：「修改上次提交」与两个并排的按钮。
-    for width in [
-        crate::theme::MIN_PANEL_WIDTH,
-        crate::theme::DEFAULT_PANEL_WIDTH,
-        420.0,
-    ] {
-        let name = format!("commit-width-{width}");
-        let Some((mut app, root)) = git_app(&name, false) else {
-            return;
-        };
-        git_in(
-            &root,
-            &[
-                "switch",
-                "-q",
-                "-c",
-                "feature/login-lockout-after-three-tries",
-            ],
-        );
-        app.panels.sidebar.width = width;
-        app.git_refresh();
-        app.run_action(Action::ShowCommit);
-        app.edit_field(|f| f.insert("修复日志刷新没有反馈"));
-        shoot(&mut app, &name);
-
-        git_in(&root, &["add", "-A"]);
-        git_in(&root, &["commit", "-q", "-m", "修复日志刷新没有反馈"]);
-        git_in(&root, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
-        git_in(
-            &root,
-            &["remote", "add", "origin", "https://example.invalid/r.git"],
-        );
-        let upstream = "refs/remotes/origin/feature/login-lockout-after-three-tries";
-        git_in(&root, &["update-ref", upstream, "HEAD~1"]);
-        let set = "--set-upstream-to=origin/feature/login-lockout-after-three-tries";
-        git_in(&root, &["branch", "-q", set]);
-        app.git_refresh();
-        shoot(&mut app, &format!("commit-width-clean-{width}"));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// 截图：动画途中的三帧：储藏一组拉开到三分之一，提交完以后提交卡片滑出到一半，推送以后
-/// 「上一次提交」收起到三分之一。
-#[test]
-#[ignore]
-fn shoot_commit_motion() {
-    let Some((mut app, root)) = git_app("commit-motion", false) else {
-        return;
-    };
-    git_in(&root, &["add", "-A"]);
-    git_in(&root, &["commit", "-q", "-m", "base"]);
-    for note in ["改登录", "试一下新写法", "调日志刷新"] {
-        std::fs::write(
-            root.join("src/main.rs"),
-            format!("fn main() {{ {note:?}; }}\n"),
-        )
-        .unwrap();
-        git_in(&root, &["stash", "push", "-q", "-m", note]);
-    }
-    std::fs::write(root.join("src/main.rs"), "fn main() { now(); }\n").unwrap();
-    app.git_refresh();
-    app.run_action(Action::ShowCommit);
-    paint(&mut app);
-    let closed = app.commit_parts().stashes.unwrap().h;
-    app.press_commit(CommitTarget::Stashes);
-    app.git.commit.stashes.motion =
-        Some((closed, Clock::frozen(TREE_ANIMATION / 3, TREE_ANIMATION)));
-    shoot(&mut app, "commit-stash-opening");
-
-    app.git.commit.stashes.motion = None;
-    git_in(&root, &["commit", "-q", "-am", "now"]);
-    app.git_refresh();
-    app.git.commit.card.motion = Some((1.0, Clock::frozen(TREE_ANIMATION / 2, TREE_ANIMATION)));
-    shoot(&mut app, "commit-card-leaving");
-
-    // 推送了：「上一次提交」收起到一半。
-    app.git.commit.card.motion = None;
-    git_in(
-        &root,
-        &["remote", "add", "origin", "https://example.invalid/r.git"],
-    );
-    git_in(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git_in(&root, &["branch", "-q", "--set-upstream-to=origin/main"]);
-    app.track_commit_bars();
-    app.git_refresh();
-    app.git.commit.undo.motion = Some((1.0, Clock::frozen(TREE_ANIMATION / 3, TREE_ANIMATION)));
-    shoot(&mut app, "commit-undo-folding");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 截图：没有改动的提交视图（居中的「没有更改」，没有提交卡片），深浅两套配色。
-#[test]
-#[ignore]
-fn shoot_commit_empty() {
-    for dark in [false, true] {
-        let name = if dark {
-            "commit-empty-dark"
-        } else {
-            "commit-empty-light"
-        };
-        let dir = search_folder(name);
-        if !make_repo(&dir) {
-            return;
-        }
-        git_in(&dir, &["add", "-A"]);
-        git_in(&dir, &["commit", "-q", "-m", "all"]);
-        let mut app = app_with(&dir, dark);
-        app.settings_toggle(Setting::GitModule);
-        app.run_action(Action::ShowCommit);
-        shoot(&mut app, name);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 #[test]
 fn clicks_on_rows_drawn_before_a_refresh_are_ignored() {
     let Some((mut app, root)) = git_app("git-stale-click", false) else {
@@ -330,43 +171,6 @@ fn clicks_on_rows_drawn_before_a_refresh_are_ignored() {
         before
     );
     let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 截图：大量深层文件的改动列表：滚到中间时固定在顶部的组、目录和缩进参考线，以及平铺列表。
-#[test]
-#[ignore]
-fn shoot_deep_changes() {
-    for dark in [false, true] {
-        let name = if dark { "deep-dark" } else { "deep-light" };
-        let Some(dir) = deep_changes_repo(name) else {
-            return;
-        };
-        let mut app = app_with(&dir, dark);
-        app.settings_toggle(Setting::GitModule);
-        app.run_action(Action::ShowCommit);
-        paint(&mut app);
-        app.git.commit.scroll = 12.0 * COMMIT_ROW;
-        shoot(&mut app, &format!("{name}-tree"));
-        // 固定的行被下一个目录向上推：只在自己那一格内移动。
-        let rows = app.commit_rows();
-        let list = app.commit_parts().list;
-        let pushed = (0..rows.len() * 4)
-            .map(|q| q as f32 * COMMIT_ROW / 4.0)
-            .find(|&scroll| {
-                app.git.commit.scroll = scroll;
-                app.commit_sticky(&rows)
-                    .iter()
-                    .any(|s| s.level > 0 && s.rect.y < list.y + s.level as f32 * COMMIT_ROW - 8.0)
-            });
-        if let Some(scroll) = pushed {
-            app.git.commit.scroll = scroll;
-            shoot(&mut app, &format!("{name}-pushed"));
-        }
-        app.toggle_commit_layout();
-        app.git.commit.scroll = 0.0;
-        shoot(&mut app, &format!("{name}-flat"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// 所有视图共用一个侧栏宽度：切换不变，用真实的鼠标事件拖动分隔条，新窗口、下次启动也沿用。
@@ -429,45 +233,6 @@ fn the_sidebar_keeps_one_width_across_views() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 只提交部分行的改动：截图用于检查行勾选框、整段勾选框的「部分」状态和不提交行的底色。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_partial_lines() {
-    let dir = search_folder("git-lines-shot");
-    if !long_repo(&dir) {
-        return;
-    }
-    let mut app = app_with(&dir, false);
-    app.settings_toggle(Setting::GitModule);
-    if git_unusable(&app) {
-        return;
-    }
-    let root = app.git.root.clone().unwrap();
-    let file = root.join("src/main.rs");
-    let disk = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(
-        &file,
-        disk.replace(
-            "let value_5 = 500;\n",
-            "let value_5 = 500;\nlet added_a = 1;\nlet added_b = 2;\nlet added_c = 3;\n",
-        ),
-    )
-    .unwrap();
-    app.git_refresh();
-    app.git_preview_changes(&file);
-    paint(&mut app);
-    let text = std::fs::read_to_string(&file).unwrap();
-    let line = text.lines().position(|l| l == "let added_b = 2;").unwrap();
-    // 先暂存这一处改动，再取消暂存其中一行：这处改动显示为部分暂存。
-    let view = app.editor.active().unwrap().diff.as_deref().unwrap();
-    let hunk = view.hunks.iter().position(|h| h.new.contains(&line));
-    app.press_diff(DiffTarget::Include(hunk.unwrap()));
-    app.press_diff(DiffTarget::IncludeLine(RIGHT, line));
-    shoot(&mut app, "diff-partial-lines");
-    app.press_diff(DiffTarget::Layout);
-    shoot(&mut app, "diff-partial-lines-unified");
-}
-
 /// 回归：滚动到长列表下方后提交，剩下的改动比滚动位置少，列表不能一片空白。
 #[test]
 fn a_shorter_list_is_visible_after_scrolling_far_down() {
@@ -515,16 +280,117 @@ fn a_shorter_list_is_visible_after_scrolling_far_down() {
     );
 }
 
-/// 截图：提交视图标题行「⋯」展开的菜单（`commit-more-menu`）。
+/// 名字放不下的行写全名时，行尾的按钮移到名字之后，照样能点。
 #[test]
-#[ignore = "截图，手动运行"]
-fn shoot_commit_more_menu() {
-    let Some((mut app, root)) = git_app("commit-more-menu", false) else {
+fn row_buttons_follow_a_full_file_name() {
+    let Some((mut app, root)) = git_app("git-commit-long-name", false) else {
         return;
     };
+    std::fs::write(
+        root.join("src/a_very_long_module_name_that_never_fits_the_sidebar.rs"),
+        "x",
+    )
+    .unwrap();
     app.run_action(Action::ShowCommit);
+    app.git_refresh();
     paint(&mut app);
-    app.press_commit(CommitTarget::More);
-    shoot(&mut app, "commit-more-menu");
+    let list = app.commit_parts().list;
+    let long = (app.git.status.as_ref().unwrap().entries.iter())
+        .position(|e| e.path.to_string_lossy().contains("never_fits"))
+        .unwrap();
+    let find = |app: &App, wanted: CommitTarget| {
+        let hits = app.hits.commit.iter();
+        hits.filter(|(_, t)| *t == wanted).map(|&(r, _)| r).next()
+    };
+    let row = find(&app, CommitTarget::File(long)).unwrap();
+    app.on_mouse_move(row.x + 80.0, row.y + row.h / 2.0);
+    paint(&mut app);
+    paint(&mut app);
+    shoot_if_asked(&mut app, "commit-long-name");
+    let revert = find(&app, CommitTarget::RevertFile(long)).expect("按钮仍在");
+    assert!(revert.x > list.right(), "{revert:?} {list:?}");
+    app.on_mouse_move(revert.x + 4.0, revert.y + 4.0);
+    paint(&mut app);
+    assert_eq!(
+        app.pointer.hover,
+        Hover::Commit(CommitTarget::RevertFile(long))
+    );
+
+    // 改用提示框时不展开：按钮留在行尾，完整路径记为提示。
+    app.config.ui_expand_long_names = Some(false);
+    app.on_mouse_move(row.x + 80.0, row.y + row.h / 2.0);
+    paint(&mut app);
+    paint(&mut app);
+    let revert = find(&app, CommitTarget::RevertFile(long)).expect("按钮仍在");
+    assert!(revert.right() <= list.right(), "{revert:?} {list:?}");
+    let tip = app.hits.name_tip.as_ref().map(|(_, text)| text.as_str());
+    assert_eq!(
+        tip,
+        Some("src/a_very_long_module_name_that_never_fits_the_sidebar.rs")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 组展开、收起的动画中后台刷新使改动变少：动画记录的行作废，按新的列表绘制，不越界（#1346）。
+#[test]
+fn a_refresh_during_a_fold_drops_the_outdated_rows() {
+    use crate::app::animation::{Clock, TREE_ANIMATION};
+    use crate::app::git::commit::CommitMotion;
+
+    let Some((mut app, root)) = git_app("git-commit-fold-refresh", false) else {
+        return;
+    };
+    let extra = ["f1.txt", "f2.txt", "f3.txt"].map(|name| root.join(name));
+    for path in &extra {
+        std::fs::write(path, "x\n").unwrap();
+    }
+    app.set_sidebar_view(SidebarView::Commit);
+    app.git_refresh();
+    paint(&mut app);
+    // 测试中没有窗口，动画的时钟直接构造。
+    let rows = app.commit_rows();
+    app.git.commit.motion = Some(CommitMotion {
+        version: app.commit_rows_version(),
+        parent: 0,
+        count: rows.len() - 1,
+        expanding: true,
+        clock: Clock::stopped(TREE_ANIMATION, TREE_ANIMATION / 2),
+        rows,
+    });
+    for path in &extra {
+        std::fs::remove_file(path).unwrap();
+    }
+    app.git_refresh();
+    paint(&mut app);
+    assert!(app.git.commit.motion.is_none());
+}
+
+/// 提交信息模板填入空的信息框而不算作已填写，模板的注释行不进提交，合并信息优先于模板。
+#[test]
+fn the_commit_template_fills_the_message_without_counting_as_one() {
+    let Some((mut app, root)) = git_app("git-commit-template", false) else {
+        return;
+    };
+    std::fs::write(root.join(".git/template"), "# 说明改动原因\ntype: \n").unwrap();
+    git_in(&root, &["config", "commit.template", ".git/template"]);
+    app.git_refresh();
+    git_wait(&mut app, |app| !app.git.commit.message.text().is_empty());
+    assert!(app.git.commit.message_unwritten());
+    app.git.commit.message.set_text("# 说明改动原因\n#42 fix\n");
+    assert_eq!(app.git.commit.commit_message(), "#42 fix");
+
+    app.git.commit.message.set_text("# 说明改动原因\ntype: \n");
+    let head = std::process::Command::new(git_program())
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    std::fs::write(root.join(".git/MERGE_HEAD"), head.stdout).unwrap();
+    std::fs::write(root.join(".git/MERGE_MSG"), "Merge branch 'x'\n").unwrap();
+    app.git_refresh();
+    git_wait(&mut app, |app| {
+        app.git.commit.message.text().starts_with("Merge")
+    });
     let _ = std::fs::remove_dir_all(&root);
 }

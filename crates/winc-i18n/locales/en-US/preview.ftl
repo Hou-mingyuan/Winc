@@ -67,6 +67,8 @@ preview-markdown-link-open-failed = Couldn’t open the link: { $error }
 preview-markdown-cache-folder-invalid = Invalid cache folder
 preview-markdown-download-failed = Download failed
 preview-markdown-drop-restructures = Can’t move here: this would change the document structure
+preview-markdown-insert-above = Insert Block Above
+preview-markdown-insert-below = Insert Block Below
 
 ## Markdown table toolbar
 
@@ -90,6 +92,7 @@ preview-table-sheet = Sheet { $number }
 preview-browser-open = Open in Browser
 preview-browser-unsaved = Opened in the browser. It shows the last saved version; you have unsaved changes.
 preview-browser-failed = Couldn’t open the browser: { $error }
+preview-browser-none = No default browser is set
 
 ## Word document preview
 
@@ -113,7 +116,7 @@ preview-epub-chapter-damaged = Can’t read “{ $name }”: the file is damaged
 
 ## PDF preview
 
-preview-pdf-unsupported = PDF preview isn’t supported on this system
+preview-pdf-needs-poppler = Install poppler-utils to preview PDF files
 preview-pdf-invalid = Not a valid PDF file
 preview-pdf-zoom = PDF zoom { $zoom }%
 preview-pdf-page = Page { $page } of { $total }
@@ -147,6 +150,8 @@ latex-rc-run = Run the Project’s latexmkrc…
 preview-slash-heading-1 = Heading 1
 preview-slash-heading-2 = Heading 2
 preview-slash-heading-3 = Heading 3
+preview-slash-heading-4 = Heading 4
+preview-slash-heading-5 = Heading 5
 preview-slash-bullet = Bulleted List
 preview-slash-ordered = Numbered List
 preview-slash-task = Task List

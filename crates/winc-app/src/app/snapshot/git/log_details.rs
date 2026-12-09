@@ -91,7 +91,7 @@ fn refreshing_the_log_keeps_the_selection_and_its_details() {
 }
 
 #[test]
-fn the_log_shows_who_wrote_each_commit_and_copies_its_hash() {
+fn the_log_shows_who_wrote_each_commit_and_copies_its_hash_and_refs() {
     let Some((mut app, root)) = history_app("git-log-avatar", 40, false) else {
         return;
     };
@@ -118,37 +118,23 @@ fn the_log_shows_who_wrote_each_commit_and_copies_its_hash() {
     // ⌘C 复制选中提交的完整提交号。
     app.run_action(Action::Copy);
     assert_eq!(app.clipboard.copied.as_deref(), Some(oid.as_str()));
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 截图：键盘进到详情的文件列表，选着第二个文件。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_git_log_file_keys() {
-    use crate::app::git::log::LogTarget;
-    let Some((mut app, root)) = history_app("git-log-file-keys", 40, false) else {
-        return;
-    };
-    app.run_action(Action::GitShowLog);
+    // 详情中点击分支名复制名称；已同步的远程分支并入本地分支，只有一个。
+    let view = app.editor.active_mut().unwrap().log.as_deref_mut().unwrap();
+    view.commits[0].refs = vec![
+        winc_editor::git::Ref::Branch("topic".into()),
+        winc_editor::git::Ref::Remote("origin/topic".into()),
+    ];
     paint(&mut app);
-    let last = app
-        .editor
-        .active()
-        .unwrap()
-        .log
-        .as_deref()
-        .unwrap()
-        .commits
-        .len()
-        - 1;
-    app.press_log(LogTarget::Row(0));
-    app.pointer.modifiers = command_modifiers();
-    app.press_log(LogTarget::Row(last));
-    app.pointer.modifiers = ModifiersState::empty();
-    paint(&mut app);
-    app.log_key(&Key::Named(NamedKey::Tab));
-    app.log_key(&Key::Named(NamedKey::ArrowDown));
-    shoot(&mut app, "log-file-keys");
+    let copies: Vec<_> = (app.hits.log.iter())
+        .filter(|(_, t)| matches!(t, LogTarget::CopyRef(_)))
+        .map(|&(rect, _)| rect)
+        .collect();
+    assert_eq!(copies.len(), 1);
+    click(
+        &mut app,
+        (copies[0].x + 4.0, copies[0].y + copies[0].h / 2.0),
+    );
+    assert_eq!(app.clipboard.copied.as_deref(), Some("topic"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -326,90 +312,6 @@ fn refreshing_the_log_updates_the_repository_state_and_reports_it() {
     assert_eq!(app.git.log.refreshing, None);
 }
 
-/// 截图：从日志打开的差异，上方是提交说明条，左侧文件栏按目录分组（`history-diff`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_history_diff() {
-    let Some((mut app, root)) = history_app("git-history-diff-shot", 10, false) else {
-        return;
-    };
-    std::fs::create_dir_all(root.join("src/auth")).unwrap();
-    std::fs::create_dir_all(root.join("docs/guide")).unwrap();
-    for (path, text) in [
-        ("src/login.rs", "pub fn login() { check(); audit(); }\n"),
-        ("src/auth/audit.rs", "pub fn audit() {}\n"),
-        ("src/auth/token.rs", "pub fn token() {}\n"),
-        (
-            "src/auth/session_token_refresh_and_revocation.rs",
-            "pub fn refresh() {}\n",
-        ),
-        ("docs/guide/login.md", "# 登录\n"),
-        ("src/config.rs", "pub struct Config { audit: bool }\n"),
-        ("README.md", "# demo\n\n登录会记录审计日志\n"),
-    ] {
-        std::fs::write(root.join(path), text).unwrap();
-    }
-    git_in(&root, &["add", "."]);
-    let author = ["-c", "user.name=张伟", "-c", "user.email=zhang@example.com"];
-    git_in(
-        &root,
-        &[&author[..], &["commit", "-q", "-m", "登录：记录审计日志"]].concat(),
-    );
-    git_in(&root, &["branch", "session-token-refresh-and-revocation"]);
-    app.git_refresh();
-    app.run_action(Action::GitShowLog);
-    app.update_state(|state| {
-        state.diff_files_tree = Some(true);
-        state.log_files_tree = Some(true);
-    });
-    paint(&mut app);
-    app.select_log_row(0);
-    for _ in 0..10 {
-        paint(&mut app);
-        app.poll_log();
-    }
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    shoot(&mut app, "history-details");
-    // 鼠标停在分支面板里放不下的名字上：写全名，伸到提交列表上面。
-    let rows = app.log_branch_rows();
-    let long = rows.iter().position(|r| {
-        matches!(r, crate::app::git::log::BranchRow::Branch { label, .. }
-            if label.starts_with("session"))
-    });
-    let target = crate::app::git::log::LogTarget::BranchRow(long.unwrap());
-    let rect = app.hits.log.iter().find(|(_, t)| *t == target).unwrap().0;
-    app.on_mouse_move(rect.x + 40.0, rect.y + rect.h / 2.0);
-    paint(&mut app);
-    shoot(&mut app, "history-branches-hover");
-    app.on_mouse_move(rect.x + 40.0, rect.y + 300.0);
-    paint(&mut app);
-    app.press_log(crate::app::git::log::LogTarget::File(2));
-    for _ in 0..10 {
-        paint(&mut app);
-        app.poll_log();
-    }
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    shoot(&mut app, "history-diff");
-    // 鼠标停在放不下的名字上：写全名，伸到差异上面。
-    let (files, _, _) = app.log_diff_tree_source().unwrap();
-    let long = files
-        .iter()
-        .position(|f| f.path.ends_with("session_token_refresh_and_revocation.rs"));
-    let target = crate::app::DiffTarget::File(long.unwrap());
-    let rect = app.hits.diff.iter().find(|(_, t)| *t == target).unwrap().0;
-    app.on_mouse_move(rect.x + 30.0, rect.y + rect.h / 2.0);
-    paint(&mut app);
-    shoot(&mut app, "history-diff-hover");
-    // 鼠标停在文件栏的右边缘上：强调色的竖线。
-    let edge = crate::app::DiffTarget::FilesEdge;
-    let rect = app.hits.diff.iter().find(|(_, t)| *t == edge).unwrap().0;
-    app.on_mouse_move(rect.x + rect.w / 2.0, rect.y + 400.0);
-    paint(&mut app);
-    assert_eq!(app.pointer.hover, crate::app::Hover::Diff(edge));
-    shoot(&mut app, "history-diff-edge");
-    let _ = std::fs::remove_dir_all(&root);
-}
-
 /// 点击尚未加载的父提交链接或提交图连线时，自动分批加载更多历史并跳转，超出限额时以既有提示放弃。
 #[test]
 fn unloaded_parent_and_graph_line_auto_load_history_with_bound() {
@@ -511,6 +413,135 @@ fn unloaded_parent_and_graph_line_auto_load_history_with_bound() {
     assert_eq!(
         app.status.message.as_deref(),
         Some(winc_i18n::t!("git-log-parent-not-loaded"))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 日志详情和差异文件栏的目录树：标题行上的按钮有展开着的目录时全部折叠，全部折叠后全部展开；
+/// 平铺时没有这个按钮。两处各记各的折叠状态。
+#[test]
+fn the_log_file_trees_fold_and_unfold_all_dirs() {
+    use crate::app::git::log::{LogTarget, dirs_open};
+
+    let Some((mut app, root)) = history_app("git-log-fold-all", 6, false) else {
+        return;
+    };
+    for path in ["src/app/view.rs", "src/core/model.rs", "docs/guide.md"] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "text\n").unwrap();
+    }
+    git_in(&root, &["add", "."]);
+    git_in(&root, &["commit", "-q", "-m", "spread over folders"]);
+    app.git_refresh();
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+    app.select_log_row(0);
+    paint(&mut app);
+    let shown = app.log_file_order().len();
+    let button = |app: &App| {
+        app.hits
+            .log
+            .iter()
+            .any(|(_, t)| *t == LogTarget::FilesFoldAll)
+    };
+
+    assert!(!button(&app));
+    app.press_log(LogTarget::FilesLayout);
+    paint(&mut app);
+    assert!(button(&app));
+    assert_eq!(dirs_open(&app.log_file_layout()), Some(true));
+    app.press_log(LogTarget::FilesFoldAll);
+    paint(&mut app);
+    assert_eq!(dirs_open(&app.log_file_layout()), Some(false));
+    assert!(app.log_file_order().is_empty());
+    app.press_log(LogTarget::FilesFoldAll);
+    paint(&mut app);
+    assert_eq!(app.log_file_order().len(), shown);
+
+    // 差异的文件栏：同样切换，详情一栏的状态不受影响。
+    app.press_log(LogTarget::FilesFoldAll);
+    app.press_log(LogTarget::File(0));
+    paint(&mut app);
+    app.press_diff(DiffTarget::FilesLayout);
+    paint(&mut app);
+    assert!(
+        app.hits
+            .diff
+            .iter()
+            .any(|(_, t)| *t == DiffTarget::FilesFoldAll)
+    );
+    app.press_diff(DiffTarget::FilesFoldAll);
+    assert_eq!(dirs_open(&app.log_files_rows()), Some(false));
+    app.press_diff(DiffTarget::FilesFoldAll);
+    assert_eq!(dirs_open(&app.log_files_rows()), Some(true));
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+    assert_eq!(dirs_open(&app.log_file_layout()), Some(false));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 详情栏改变宽度使文字重新折行后，选中的仍是同一段文字，绘制不越界（#1341）。
+#[test]
+fn selection_in_the_log_details_survives_rewrapping() {
+    let Some((mut app, root)) = history_app("git-log-rewrap", 3, false) else {
+        return;
+    };
+    let body = "重试间隔按指数增长，超过上限后固定不变。".repeat(6);
+    let commit = [
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "调整重试",
+        "-m",
+        &body,
+    ];
+    git_in(&root, &commit);
+    app.git_refresh();
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+    app.select_log_row(0);
+    // 详情栏先拖到最宽，之后拖到最窄。
+    app.git.log.details_w = Some(f32::MAX);
+    paint(&mut app);
+    // 双击正文的第一行（长段落折成几行）的末尾：选中这一行，而不是原文位置相同的下一行开头。
+    let line = app.git.log.runs[1].clone();
+    let end = line.edges.last().unwrap() - 1.0;
+    double_click(&mut app, (end, line.row.y + line.row.h / 2.0));
+    assert_eq!(app.log_selected_text().as_deref(), Some(line.text.as_str()));
+    paint(&mut app);
+
+    app.git.log.details_w = Some(0.0);
+    paint(&mut app);
+    assert!(
+        app.git.log.runs[1].text.len() < line.text.len(),
+        "已重新折行"
+    );
+    assert_eq!(app.log_selected_text().as_deref(), Some(line.text.as_str()));
+
+    // 正文尚未取回时选中作者名：取回后选区仍是作者名，不跳到正文里。
+    let message = |app: &mut App, text: Option<String>| {
+        let view = app.editor.active_mut().unwrap().log.as_deref_mut().unwrap();
+        std::mem::replace(&mut view.details.as_mut().unwrap().message, text)
+    };
+    let full = message(&mut app, None);
+    paint(&mut app);
+    let author = app.git.log.runs[1].clone();
+    app.pointer.last_click = None;
+    double_click(
+        &mut app,
+        (author.x + 2.0, author.row.y + author.row.h / 2.0),
+    );
+    assert_eq!(
+        app.log_selected_text().as_deref(),
+        Some(author.text.as_str())
+    );
+    message(&mut app, full);
+    paint(&mut app);
+    assert_eq!(
+        app.log_selected_text().as_deref(),
+        Some(author.text.as_str())
     );
     let _ = std::fs::remove_dir_all(&root);
 }

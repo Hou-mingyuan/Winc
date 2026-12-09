@@ -2,7 +2,6 @@
 
 use super::*;
 
-mod measure;
 mod menu;
 
 /// 在列表中无法完整显示的长说明，用于检查截短与悬停提示。
@@ -181,6 +180,41 @@ fn stepping_past_the_last_change_opens_the_commits_next_file() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 回车打开提交时跳过排在前面的二进制文件，打开第一个有差异的文件；全是二进制文件时仍打开排在
+/// 最前的那个，提示不显示差异。
+#[test]
+fn opening_a_commit_skips_binary_files_to_the_first_diff() {
+    let Some((mut app, root)) = history_app("git-log-first-diff", 3, false) else {
+        return;
+    };
+    std::fs::write(root.join("a.bin"), [0u8, 1, 2, 3]).unwrap();
+    git_in(&root, &["add", "a.bin"]);
+    git_in(&root, &["commit", "-q", "-m", "二进制文件"]);
+    std::fs::write(root.join("a.bin"), [0u8, 4, 5, 6]).unwrap();
+    std::fs::write(root.join("b.txt"), "text\n").unwrap();
+    git_in(&root, &["add", "a.bin", "b.txt"]);
+    git_in(&root, &["commit", "-q", "-m", "两个文件"]);
+    app.git_refresh();
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+    let enter = Key::Named(NamedKey::Enter);
+    app.log_key(&enter);
+    let title = |app: &App| app.editor.active().unwrap().title.clone().unwrap();
+    assert!(title(&app).starts_with("b.txt · "));
+
+    app.run_action(Action::GitShowLog);
+    app.log_key(&Key::Named(NamedKey::ArrowDown));
+    app.log_key(&enter);
+    assert!(app.log_active());
+    assert!(
+        app.status
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("a.bin"))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// 点击当前差异中 `target` 的位置（按上一帧画出的位置找）。
 fn click_diff(app: &mut App, target: crate::app::DiffTarget) {
     paint(app);
@@ -195,7 +229,7 @@ fn click_diff(app: &mut App, target: crate::app::DiffTarget) {
 
 /// 从日志打开的差异：侧栏仍是工作区的改动；差异上方写明提交，左侧文件栏只列出这个提交改动的
 /// 文件，点击在同一个标签里切换；日志改选其他提交后仍对应原提交；「返回日志」和 Esc 回到日志，
-/// 关掉差异标签后文件列表作废。
+/// 关掉差异标签后文件列表作废。日志详情标出差异标签正在显示的文件，随之切换，关掉标签后不再标出。
 #[test]
 fn a_history_diff_lists_its_files_beside_the_diff_and_keeps_the_sidebar() {
     use crate::app::DiffTarget;
@@ -214,6 +248,11 @@ fn a_history_diff_lists_its_files_beside_the_diff_and_keeps_the_sidebar() {
     app.git_refresh();
     show_all_log(&mut app);
     let log_index = app.editor.active.unwrap();
+    let row = app.log_view().unwrap().selected.unwrap();
+    let shown = |app: &App| {
+        let log = app.editor.documents[log_index].log.as_deref();
+        app.log_details_shown_file(log.unwrap())
+    };
     app.set_sidebar_view(SidebarView::Commit);
     app.press_log(LogTarget::File(0));
     app.poll_log();
@@ -241,14 +280,17 @@ fn a_history_diff_lists_its_files_beside_the_diff_and_keeps_the_sidebar() {
         app.editor.active().unwrap().id,
         app.editor.documents.len(),
     );
+    assert_eq!(shown(&app), Some(0));
     click_diff(&mut app, DiffTarget::File(1));
     assert!(title(&app).starts_with("two.txt · "));
     assert_eq!(app.editor.active().unwrap().id, doc);
     assert_eq!(app.editor.documents.len(), tabs);
+    assert_eq!(shown(&app), Some(1));
 
     // 日志标签改选另一个提交后，差异的文件栏仍是原提交的文件。
     app.activate_tab(log_index);
     app.select_log_row(1);
+    assert_eq!(shown(&app), None);
     app.activate_tab(diff_index);
     click_diff(&mut app, DiffTarget::File(0));
     assert!(title(&app).starts_with("one.txt · "));
@@ -260,9 +302,13 @@ fn a_history_diff_lists_its_files_beside_the_diff_and_keeps_the_sidebar() {
     app.diff_key(&Key::Named(NamedKey::Escape), false);
     assert!(app.log_active());
 
-    // 关掉差异标签后文件列表作废。
+    // 关掉差异标签后文件列表作废，日志详情也不再标出。
+    app.activate_tab(log_index);
+    app.select_log_row(row);
+    assert_eq!(shown(&app), Some(0));
     app.close_tab(diff_index);
     assert!(app.next_log_file(true).is_none() && app.next_log_file(false).is_none());
+    assert_eq!(shown(&app), None);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -295,7 +341,7 @@ fn shoot_git_log() {
         // 在详情中选中正文的一段（可以选中并复制）。
         paint(&mut app);
         let body = app.git.log.runs[1].clone();
-        let point = |ch| crate::app::git::log::TextPoint { run: 1, ch };
+        let point = |ch| body.point(ch);
         app.git.log.text_sel = Some((point(2), point(body.edges.len() - 3)));
         shoot(&mut app, &format!("log-select-{theme}"));
         app.git.log.text_sel = None;
@@ -435,7 +481,7 @@ fn log_filters_by_text_branch_and_author_and_shows_a_files_history() {
     assert_eq!(app.focus, Focus::LogFilter);
     assert_eq!(app.layout.search.h, 0.0);
 
-    // 按说明筛选：只剩两次「登录」，不绘制提交图。
+    // 按说明筛选：只剩两次「登录」，提交图仍然相连。
     app.press_log(LogTarget::Search);
     assert_eq!(app.focus, Focus::LogFilter);
     app.edit_field(|f| f.insert("登录"));
@@ -444,7 +490,7 @@ fn log_filters_by_text_branch_and_author_and_shows_a_files_history() {
         ["登录：失败三次后锁定", "登录：账号密码表单"]
     );
     let view = app.editor.active().unwrap().log.as_deref().unwrap();
-    assert!(view.query.graphless());
+    assert!(!view.graph[0].down.is_empty());
     app.edit_field(|f| {
         f.set_text("");
         true
@@ -551,39 +597,6 @@ fn log_filters_by_text_branch_and_author_and_shows_a_files_history() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 截图：一个提交上有多个长名称的分支和标签：
-/// 徽章截短并合并为「+N」，说明仍然可见；详情中显示全名。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_git_log_crowded_refs() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let Some((mut app, root)) = history_app(&format!("git-log-refs-{theme}"), 40, dark) else {
-            return;
-        };
-        for args in [
-            &["tag", "v3.1.8-fs-proxy-auth"][..],
-            &["branch", "github-desktop-fengwm64/v3.1.8-fs-proxy-auth"],
-            &["branch", "github-desktop-Sakuralaaa/main"],
-            &["tag", "v3.1.8"],
-        ] {
-            git_in(&root, args);
-        }
-        app.git_refresh();
-        app.run_action(Action::GitShowLog);
-        paint(&mut app);
-        // 选中带有多个引用的提交（`HEAD`）。
-        let row = app
-            .editor
-            .active()
-            .and_then(|d| d.log.as_deref())
-            .and_then(|v| v.commits.iter().position(|c| c.refs.len() >= 4))
-            .unwrap();
-        app.select_log_row(row);
-        shoot(&mut app, &format!("log-refs-{theme}"));
-    }
-}
-
 #[test]
 fn a_tag_can_be_created_on_a_commit_from_the_log() {
     use crate::app::input::context_menu::{MenuCommand, MenuEntry};
@@ -606,6 +619,7 @@ fn a_tag_can_be_created_on_a_commit_from_the_log() {
         parent: true,
         changes: true,
         in_log: true,
+        web: false,
     };
     let menu = log_commit_menu(actions, "main", Vec::new(), &[]);
     for command in [MenuCommand::LogNewTag, MenuCommand::LogCopyShortOid] {
@@ -640,40 +654,6 @@ fn a_tag_can_be_created_on_a_commit_from_the_log() {
         "{refs:?}"
     );
     let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 截图：`WINC_LOG_REPO` 指向的真实仓库的日志，只读，用于检查分支较多时的提交图。
-///
-/// `WINC_LOG_SCROLL` 指定滚动到的提交序号（默认 0），
-/// `WINC_LOG_SELECT` 指定选中的提交序号（默认 `HEAD`）。
-#[test]
-#[ignore]
-fn shoot_log_repo() {
-    let Ok(repo) = std::env::var("WINC_LOG_REPO") else {
-        return;
-    };
-    let number = |key: &str| {
-        std::env::var(key)
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-    };
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let mut app = app_with(Path::new(&repo), dark);
-        app.settings_toggle(Setting::GitModule);
-        if git_unusable(&app) {
-            return;
-        }
-        app.git_refresh();
-        app.run_action(Action::GitShowLog);
-        paint(&mut app);
-        if let Some(row) = number("WINC_LOG_SELECT") {
-            app.select_log_row(row);
-        }
-        app.editor.active_mut().unwrap().scroll_line =
-            number("WINC_LOG_SCROLL").unwrap_or(0) as f64;
-        shoot(&mut app, &format!("log-repo-{theme}"));
-    }
 }
 
 #[test]
@@ -830,6 +810,126 @@ fn going_to_an_amended_away_commit_pins_it_for_comparison() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// 分支比较列出一方自分叉以来的改动，另一方在分叉之后的提交不算在内；可以交换两方，也可以点
+/// 名称换一个对象，看哪一方不变。
+#[test]
+fn branches_are_compared_from_the_fork_point() {
+    use crate::app::git::branch::BranchOp;
+    use crate::app::git::log::LogTarget;
+
+    let Some((mut app, root)) = git_app("git-compare-branches", false) else {
+        return;
+    };
+    let commit = |name: &str| {
+        std::fs::write(root.join(name), name).unwrap();
+        git_in(&root, &["add", "."]);
+        git_in(&root, &["commit", "-q", "-m", name]);
+    };
+    commit("base.txt");
+    git_in(&root, &["branch", "dev"]);
+    git_in(&root, &["switch", "-q", "-c", "feature"]);
+    commit("feature.txt");
+    git_in(&root, &["switch", "-q", "dev"]);
+    commit("dev.txt");
+    git_in(&root, &["switch", "-q", "feature"]);
+    app.git_refresh();
+
+    let compared = |app: &App| {
+        let view = app.editor.active().unwrap().log.as_deref().unwrap();
+        let compare = view.compare.as_ref().expect("在比较分支");
+        let sides = compare.branches.as_ref().unwrap();
+        let files: Vec<_> = (compare.files.iter().flatten())
+            .map(|file| file.path.clone())
+            .collect();
+        (sides.label.clone(), sides.reversed, files)
+    };
+    let dev = app.git.branches.iter().find(|b| b.name == "dev").unwrap();
+    app.run_branch_op(BranchOp::Compare, dev.clone());
+    paint(&mut app);
+    shoot_if_asked(&mut app, "git-compare-branches");
+    let own = vec![root.join("feature.txt")];
+    assert_eq!(compared(&app), ("dev".to_owned(), false, own));
+
+    app.press_log(LogTarget::CompareSwap);
+    paint(&mut app);
+    shoot_if_asked(&mut app, "git-compare-branches-swapped");
+    let theirs = vec![root.join("dev.txt")];
+    assert_eq!(compared(&app), ("dev".to_owned(), true, theirs));
+
+    app.press_log(LogTarget::CompareTarget);
+    app.edit_field(|f| f.insert("main"));
+    app.picker_accept();
+    paint(&mut app);
+    assert_eq!(compared(&app), ("main".to_owned(), true, Vec::new()));
+
+    // 文件树空白处比较整个分支，从当前分支的改动看起，不沿用日志中交换过的方向。
+    app.run_tree_command(MenuCommand::CompareWithBranch, None);
+    app.edit_field(|f| f.insert("dev"));
+    app.picker_accept();
+    let own = vec![root.join("feature.txt")];
+    assert_eq!(compared(&app), ("dev".to_owned(), false, own));
+
+    // 默认选中的不是当前分支：直接回车不会和自己比较。
+    app.run_tree_command(MenuCommand::CompareWithBranch, None);
+    app.picker_accept();
+    assert_ne!(compared(&app).0, "feature");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `Shift` 选中一段相连的提交时详情是它们合起来改的文件；长的提交说明先折叠，点「展开」写全。
+#[test]
+fn a_selected_range_lists_its_combined_changes() {
+    use crate::app::git::log::LogTarget;
+
+    let Some((mut app, root)) = git_app("git-log-range", false) else {
+        return;
+    };
+    let long = (1..=20).map(|i| format!("line {i}")).collect::<Vec<_>>();
+    for (name, body) in [
+        ("a.txt", ""),
+        ("b.txt", ""),
+        ("c.txt", long.join("\n").as_str()),
+    ] {
+        std::fs::write(root.join(name), name).unwrap();
+        git_in(&root, &["add", name]);
+        git_in(&root, &["commit", "-q", "-m", name, "-m", body]);
+    }
+    app.git_refresh();
+    app.run_action(Action::GitShowLog);
+    paint(&mut app);
+
+    app.press_log(LogTarget::Row(0));
+    paint(&mut app);
+    let toggle = |app: &App| {
+        let mut hits = app.hits.log.iter();
+        hits.find(|(_, target)| *target == LogTarget::ToggleMessage)
+            .map(|(rect, _)| rect.y)
+    };
+    let folded = toggle(&app).expect("长说明先折叠");
+    shoot_if_asked(&mut app, "git-log-folded-message");
+    app.press_log(LogTarget::ToggleMessage);
+    paint(&mut app);
+    assert!(toggle(&app).expect("展开后可以收起") > folded);
+    shoot_if_asked(&mut app, "git-log-expanded-message");
+    app.press_log(LogTarget::ToggleMessage);
+    paint(&mut app);
+    assert_eq!(toggle(&app), Some(folded));
+
+    app.pointer.modifiers = winit::keyboard::ModifiersState::SHIFT;
+    app.press_log(LogTarget::Row(1));
+    app.pointer.modifiers = Default::default();
+    paint(&mut app);
+    shoot_if_asked(&mut app, "git-log-range");
+    let view = app.editor.active().unwrap().log.as_deref().unwrap();
+    let compare = view.compare.as_ref().expect("合并查看这一段");
+    let files: Vec<_> = (compare.files.iter().flatten())
+        .map(|file| file.path.clone())
+        .collect();
+    assert_eq!(compare.commits, Some(2));
+    assert_eq!(files, [root.join("b.txt"), root.join("c.txt")]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn log_compares_with_a_revision_missing_from_the_list() {
     use crate::app::git::log::LogTarget;
@@ -937,5 +1037,89 @@ fn log_compares_with_a_revision_missing_from_the_list() {
     assert_eq!(compare.from_name.as_deref(), Some("base"));
     assert_eq!(compare.to_name, None);
     assert_eq!(compare.files.as_ref().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_branch_tree_search_does_not_change_the_log_query() {
+    use crate::app::git::branch::picker::BranchRow;
+    use crate::app::git::log::LogTarget;
+
+    let Some((mut app, root)) = history_app("git-log-branch-search", 10, false) else {
+        return;
+    };
+    show_all_log(&mut app);
+    paint(&mut app);
+
+    let names = |app: &App| -> Vec<String> {
+        app.log_branch_rows()
+            .into_iter()
+            .filter_map(|row| match row {
+                BranchRow::Branch { index, .. } => {
+                    app.git.branches.get(index).map(|b| b.name.clone())
+                }
+                BranchRow::Tag(index) => app.git.tags.get(index).cloned(),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(names(&app).iter().any(|n| n == "main"));
+    let view = app.log_view().unwrap();
+    let (query, commits) = (view.query.clone(), view.commits.len());
+
+    // 分支搜索只过滤左侧的树，不改提交列表。
+    app.press_log(LogTarget::BranchSearch);
+    assert_eq!(app.focus, Focus::LogBranchSearch);
+    app.edit_field(|f| f.insert("no-such-ref"));
+    assert!(names(&app).is_empty());
+    let view = app.log_view().unwrap();
+    assert_eq!(view.query, query);
+    assert_eq!(view.commits.len(), commits);
+
+    // 「清除筛选」只清提交筛选，不清分支搜索。
+    app.change_log_query(|q| q.text = "登录".into());
+    app.git.log.filter.set_text("登录");
+    paint(&mut app);
+    app.press_log(LogTarget::ClearFilters);
+    assert!(app.log_view().unwrap().query.text.is_empty());
+    assert_eq!(app.git.log.branch_filter.text(), "no-such-ref");
+    assert!(names(&app).is_empty());
+
+    // ⌘F 进入提交筛选，不抢走分支搜索的输入框。
+    assert!(app.run_action(Action::Find));
+    assert_eq!(app.focus, Focus::LogFilter);
+    assert_eq!(app.git.log.branch_filter.text(), "no-such-ref");
+
+    // 输入能命中的名字后只留下匹配的分支或标签。
+    app.press_log(LogTarget::BranchSearch);
+    app.edit_field(|f| {
+        f.set_text("main");
+        true
+    });
+    assert_eq!(names(&app), ["main", "origin/main"]);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 作者一列拖宽后列表变窄：左边缘的拖动区域仍在列表内，不抢占分支面板（#1342）。
+#[test]
+fn a_wide_author_column_stays_inside_a_narrow_log_list() {
+    use crate::app::git::log::LogTarget;
+
+    let Some((mut app, root)) = history_app("git-log-author-narrow", 3, false) else {
+        return;
+    };
+    app.run_action(Action::GitShowLog);
+    app.git.log.author_w = Some(300.0);
+    // 详情栏拖到最宽，列表只剩最小宽度。
+    app.git.log.details_w = Some(f32::MAX);
+    paint(&mut app);
+    let list = app.log_parts().list;
+    let mut hits = app.hits.log.iter();
+    let (edge, _) = hits.find(|(_, t)| *t == LogTarget::AuthorEdge).unwrap();
+    assert!(
+        edge.x >= list.x && edge.right() <= list.right(),
+        "{edge:?} {list:?}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

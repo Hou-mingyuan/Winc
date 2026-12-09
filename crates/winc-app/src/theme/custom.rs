@@ -42,7 +42,7 @@ const GUTTER_KEYS: [&str; 2] = ["normal", "current"];
 /// `colors.git` 的键。
 const GIT_KEYS: [&str; 4] = ["modified", "added", "deleted", "conflict"];
 /// `colors.syntax` 的键，顺序同 `Tokens::syntax`。
-const SYNTAX_KEYS: [&str; 9] = [
+const SYNTAX_KEYS: [&str; 10] = [
     "text",
     "keyword",
     "type",
@@ -52,9 +52,10 @@ const SYNTAX_KEYS: [&str; 9] = [
     "function",
     "decorator",
     "property",
+    "interpolation",
 ];
 /// `colors.ansi` 的键，顺序同 `Tokens::ansi`。
-const ANSI_KEYS: [&str; 16] = [
+pub(super) const ANSI_KEYS: [&str; 16] = [
     "black",
     "red",
     "green",

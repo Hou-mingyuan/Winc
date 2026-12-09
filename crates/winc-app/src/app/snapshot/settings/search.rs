@@ -64,6 +64,7 @@ fn search_finds_settings_on_every_page() {
             Setting::CursorStyle,
             Setting::VimMode,
             Setting::VimClipboard,
+            Setting::VimFindBar,
             Setting::VimRelativeNumber,
             Setting::VimYankHighlight
         ]
@@ -87,8 +88,11 @@ fn search_finds_settings_on_every_page() {
     let page = SettingsPage::Markdown.sections(&Default::default());
     let all = page.into_iter().flat_map(|section| section.items);
     let cjk = Setting::AutoPair(winc_config::AutoPair::Cjk);
-    assert_eq!(rows, std::iter::once(cjk).chain(all).collect::<Vec<_>>());
-    assert_eq!(titles, ["编辑器", "Markdown"]);
+    // 说明中提到 Markdown 的设置项也列出（保存时删除行尾空白，Markdown 文件除外）。
+    let trim = Setting::TrimTrailingWhitespace;
+    let expected = std::iter::once(cjk).chain(all).chain([trim]);
+    assert_eq!(rows, expected.collect::<Vec<_>>());
+    assert_eq!(titles, ["编辑器", "Markdown", "格式化"]);
 
     // 没有匹配时正文为空，键盘移动不做任何事。
     search(&mut app, "没有这一项");
@@ -251,23 +255,4 @@ fn search_reaches_the_keymap_and_command_shortcuts() {
     assert_eq!(app.settings_layout().page, SettingsPage::Keys);
     assert_eq!(app.settings.keys_query.text(), "转到行");
     assert_eq!(app.focus, Focus::KeySearch);
-}
-
-/// 搜索结果中「快捷键」组的截图：`cargo test -p winc-app shoot_search_shortcuts -- --ignored`。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_search_shortcuts() {
-    crate::keymap::install(
-        crate::keymap::Preset::Idea,
-        &crate::keymap::Custom::default(),
-    );
-    let mut app = blank_app(false);
-    app.open_settings();
-    for (query, name) in [
-        ("保存", "settings-search-save"),
-        ("快捷键", "settings-search-keys"),
-    ] {
-        search(&mut app, query);
-        shoot(&mut app, name);
-    }
 }

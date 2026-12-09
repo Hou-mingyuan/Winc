@@ -35,10 +35,18 @@ fn command_hover_finds_urls_osc8_links_and_files() {
         }
     }
     paint(&mut app);
-    // 不按 ⌘ 时没有链接。
+    // 不按 ⌘ 时不能点开，停住仍提示指向哪里。
     let (x, y) = cell_center(&app, 0, 6);
     app.on_mouse_move(x, y);
     assert!(app.terminal.link.is_none());
+    let (_, target) = app.terminal_link_tip().unwrap();
+    assert_eq!(target, "https://example.com/x");
+    let (x, y) = cell_center(&app, 0, 32);
+    app.on_mouse_move(x, y);
+    assert_eq!(app.terminal_link_tip().unwrap().1, "src/main.rs:2:5");
+    let (x, y) = cell_center(&app, 0, 1);
+    app.on_mouse_move(x, y);
+    assert!(app.terminal_link_tip().is_none());
 
     use crate::app::terminal::link::Target;
     let url = hover_link(&mut app, 0, 6).unwrap();
@@ -91,14 +99,15 @@ fn the_editor_sends_code_and_folders_to_the_terminal() {
     let mut app = app_with(&dir.join("short.rs"), false);
     app.config.terminal_enabled = Some(true);
 
-    // ⌃⇧↩ 没有终端时开一个，代码等它起来以后写进去；焦点留在编辑区。没有选区时发光标所在的行。
+    // ⌃⇧↩ 没有终端时开一个，代码等它起来以后写进去；焦点留在编辑区。没有选区时发光标所在的
+    // 一条语句：括号闭合为止。
     app.run_action(crate::keymap::Action::SendToTerminal);
     assert!(app.terminal.primary.open);
     assert_eq!(app.focus, Focus::Editor);
     assert_eq!(app.terminal.want, [Vec::<u8>::new()]);
     assert_eq!(
         app.terminal.pending_input.as_deref(),
-        Some(&b"fn main() {\r"[..])
+        Some(&b"fn main() {\r    println!(\"hello\");\r}\r"[..])
     );
 
     // 在终端中打开：模块开着时在那个目录新建一个终端标签，不开外部终端。
@@ -228,55 +237,6 @@ fn running_programs_are_asked_about_before_quitting() {
     app.config.terminal_confirm_close = Some(false);
     assert!(!app.asks_before_quit());
 
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_links_and_restart() {
-    let dir = sample_folder("terminal-links-shot");
-    let screen = format!(
-        "{}$ cargo build\r\nerror: oops\r\n  --> src/main.rs:2:5\r\nsee https://doc.rust-lang.org/error_codes\r\n$ ",
-        cwd(&dir)
-    );
-    let mut app = app_with(&dir.join("short.rs"), true);
-    show_terminal(&mut app, &screen);
-    hover_link(&mut app, 2, 8);
-    shoot(&mut app, "terminal-link-dark");
-    app.terminal_helper_gone();
-    shoot(&mut app, "terminal-crashed-dark");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_prompt() {
-    let dir = sample_folder("terminal-prompt-shot");
-    let prompt = |dir: &str, ok: bool| {
-        format!(
-            "\x1b[34m\x1b[1m{dir}\x1b[22m\x1b[39m \x1b[35mmain\x1b[39m \x1b[{}m❯\x1b[39m ",
-            if ok { 32 } else { 31 }
-        )
-    };
-    let screen = [
-        prompt("~/project/winc", true),
-        "cargo build\r\n".into(),
-        "\x1b[1m\x1b[32m   Compiling\x1b[0m winc v0.1.0\r\n".into(),
-        "\x1b[1m\x1b[32m    Finished\x1b[0m `dev` profile in 3.2s\r\n".into(),
-        prompt("~/project/winc", true),
-        "lsof -i :30030\r\n".into(),
-        prompt("~/project/winc", false),
-        "ls\r\n".into(),
-        "Cargo.toml  \x1b[1;34mcrates\x1b[0m  \x1b[1;34mdocs\x1b[0m  README.md\r\n".into(),
-        prompt("~/project/winc", true),
-    ]
-    .concat();
-    for dark in [false, true] {
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        show_terminal(&mut app, &screen);
-        let theme = if dark { "dark" } else { "light" };
-        shoot(&mut app, &format!("terminal-prompt-{theme}"));
-    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -428,31 +388,6 @@ fn terminal_tabs_grow_shrink_and_reorder_by_dragging() {
     assert_eq!(header_hit(&app, HeaderHit::Tab(1)).x, third);
     assert_eq!(header_hit(&app, HeaderHit::New).x, plus);
 
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_tabs() {
-    use super::add_tab;
-    use std::time::Duration;
-    let dir = sample_folder("terminal-tabs-shot");
-    let mut app = app_with(&dir.join("short.rs"), true);
-    show_terminal(&mut app, "$ ");
-    add_tab(&mut app, "cargo", "$ ");
-    add_tab(&mut app, "zsh", "$ ");
-    app.terminal.tabs[1].title = "cargo watch -x test".into();
-    paint(&mut app);
-    shoot(&mut app, "terminal-tabs-dark");
-    // 新建的长到一半，拖着第一个往右走了一段。
-    app.terminal.strip.frozen = Some(Duration::from_millis(30));
-    add_tab(&mut app, "zsh", "$ ");
-    let tab = header_hit(&app, HeaderHit::Tab(0));
-    let (x, y) = (tab.x + 20.0, tab.y + tab.h / 2.0);
-    app.on_mouse_move(x, y);
-    app.on_mouse_down(MouseButton::Left);
-    app.on_mouse_move(x + 50.0, y);
-    shoot(&mut app, "terminal-tabs-moving-dark");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -734,82 +669,62 @@ fn bells_and_notifications_reach_the_user() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// 程序报告的状态（#1234）：别的标签等用户处理时标签亮警示色的点并提示一句，完成了亮未读点，
+/// 切过去看到以后不再亮；状态清掉以后点也没有了。
 #[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_maximized() {
-    let dir = sample_folder("terminal-max-shot");
-    let lines: String = (0..300).map(|i| format!("line {i}\r\n")).collect();
-    for dark in [false, true] {
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        let term = show_terminal(&mut app, &(lines.clone() + "$ "));
-        app.toggle_terminal_maximized();
-        paint(&mut app);
-        // 向上翻一段：显示滚动条。
-        app.scroll_terminal(120);
-        super::serve(&mut app, &term);
-        let theme = if dark { "dark" } else { "light" };
-        shoot(&mut app, &format!("terminal-maximized-{theme}"));
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_many_tabs() {
+fn program_status_marks_the_tab() {
     use super::add_tab;
-    let dir = sample_folder("terminal-many-shot");
+    use crate::app::terminal::TabMark;
+    use winc_pty::protocol::{Event, FromHelper, ProgramStatus, StatusKind, StatusState};
+
+    let dir = sample_folder("terminal-status");
     let mut app = app_with(&dir.join("short.rs"), false);
-    app.config.terminal_right = Some(true);
     show_terminal(&mut app, "$ ");
-    for name in ["cargo watch", "npm run dev", "htop", "ssh server", "python"] {
-        add_tab(&mut app, name, "$ ");
-    }
-    paint(&mut app);
-    shoot(&mut app, "terminal-many-tabs");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
+    add_tab(&mut app, "zsh", "$ ");
+    app.terminal.active = 0;
+    app.window.focused = true;
+    let second = app.terminal.tabs[1].id;
+    let report =
+        |app: &mut App, state: Option<StatusState>, kind: Option<StatusKind>, msg: Option<&str>| {
+            let status = state.map(|state| ProgramStatus {
+                state,
+                kind,
+                progress: None,
+                app: Some("agent".into()),
+                title: None,
+                msg: msg.map(str::to_owned),
+            });
+            let event = Event::Status(status);
+            app.terminal_message(FromHelper::Event { tab: second, event });
+        };
 
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_rename() {
-    use super::add_tab;
-    let dir = sample_folder("terminal-rename-shot");
-    for dark in [false, true] {
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        show_terminal(&mut app, "$ ");
-        add_tab(&mut app, "zsh", "$ ");
-        app.open_terminal_rename(0);
-        paint(&mut app);
-        let theme = if dark { "dark" } else { "light" };
-        shoot(&mut app, &format!("terminal-rename-{theme}"));
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
+    report(
+        &mut app,
+        Some(StatusState::Blocked),
+        Some(StatusKind::Permission),
+        None,
+    );
+    assert_eq!(app.terminal.tabs[1].group_mark(), Some(TabMark::Blocked));
+    assert_eq!(app.notices.text(), Some("agent：需要批准"));
+    report(&mut app, Some(StatusState::Done), None, Some("全部完成"));
+    assert_eq!(app.terminal.tabs[1].group_mark(), Some(TabMark::Finished));
+    assert_eq!(
+        app.terminal.tabs[1].status_text().as_deref(),
+        Some("agent：全部完成")
+    );
+    // 运行中报告了进度：提示里写百分比。
+    report(&mut app, Some(StatusState::Working), None, None);
+    app.terminal.tabs[1].status.as_mut().unwrap().progress = Some(40);
+    assert_eq!(
+        app.terminal.tabs[1].status_text().as_deref(),
+        Some("agent：40%")
+    );
+    report(&mut app, Some(StatusState::Done), None, None);
+    app.activate_terminal_tab(1);
+    assert_eq!(app.terminal.tabs[1].group_mark(), None);
+    report(&mut app, None, None, None);
+    assert_eq!(app.terminal.tabs[1].status, None);
 
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_terminal_right() {
-    use super::add_tab;
-    let dir = sample_folder("terminal-right-shot");
-    for dark in [false, true] {
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        app.config.terminal_right = Some(true);
-        show_terminal(
-            &mut app,
-            "\x1b[34m\x1b[1m~/project/winc\x1b[0m \x1b[35mmain\x1b[0m \x1b[32m❯\x1b[0m ls\r\nCargo.toml  crates  docs\r\n\x1b[34m\x1b[1m~/project/winc\x1b[0m \x1b[32m❯\x1b[0m ",
-        );
-        add_tab(&mut app, "cargo", "$ ");
-        app.terminal.active = 0;
-        let theme = if dark { "dark" } else { "light" };
-        shoot(&mut app, &format!("terminal-right-{theme}"));
-        // 收起到一半，再到收好：状态栏的开关弹起，后台的命令失败了时带红点。
-        app.terminal.frozen = Some(std::time::Duration::from_millis(50));
-        app.set_terminal_open(false);
-        shoot(&mut app, &format!("terminal-right-hiding-{theme}"));
-        app.terminal.primary.motion = None;
-        app.terminal.tabs[1].unseen = Some(true);
-        shoot(&mut app, &format!("terminal-right-hidden-{theme}"));
-    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -856,12 +771,15 @@ fn code_sent_to_an_exited_shell_starts_it_again() {
     app.terminal.tabs[0].ended = Some(TabEnd::Exited(0));
     app.focus = Focus::Editor;
 
-    // ⌃⇧↩：标签重开，光标那一行等新的 shell 启动后送出，不会丢弃。
+    // ⌃⇧↩：标签重开，光标所在的语句等新的 shell 启动后送出，不会丢弃。
     app.send_to_terminal();
     let tab = app.terminal.tab().unwrap();
     assert!(tab.ended.is_none());
     assert_ne!(tab.id, 1);
-    assert_eq!(app.input_sent_to(&log, tab.id), b"fn main() {\r");
+    assert_eq!(
+        app.input_sent_to(&log, tab.id),
+        b"fn main() {\r    println!(\"hello\");\r}\r"
+    );
     assert_eq!(app.focus, Focus::Editor);
 
     std::fs::remove_dir_all(&dir).unwrap();

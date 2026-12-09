@@ -15,15 +15,16 @@ use super::input::context_menu::MenuTarget;
 use super::*;
 use crate::app::StartAction;
 use crate::layout::{
-    PanelButton, PickerParts, RowAction, SearchParts, Setting, SettingsPage, SettingsPart,
-    SidebarView, StepperParts, THEME_CHOICES, hscrollbar_thumb, row_actions, scrollbar_thumb,
-    theme_tile,
+    PanelButton, PickerParts, RowAction, Setting, SettingsPage, SettingsPart, SidebarView,
+    StepperParts, THEME_CHOICES, row_actions, scrollbar_thumb, theme_tile,
 };
 
 mod editor;
 #[cfg(unix)]
 mod git;
+mod git_blame_preview;
 mod git_layout;
+mod git_repository_log;
 mod input;
 #[cfg(unix)]
 mod lsp;
@@ -330,12 +331,6 @@ fn row_of(app: &App, prefix: &str) -> usize {
         .unwrap()
 }
 
-/// 将鼠标移到文件树第 `index` 行（从 0 起）的垂直中心，`x` 为横坐标（逻辑像素）。
-fn hover_tree_row(app: &mut App, index: usize, x: f32) {
-    let y = app.layout.tree.y + index as f32 * TREE_ROW + TREE_ROW / 2.0;
-    app.on_mouse_move(x, y);
-}
-
 /// 绘制一帧。
 ///
 /// 首帧确定悬停目标和文件树的横向滚动范围，也可能同步读出 Git 差异的基准。
@@ -369,6 +364,7 @@ fn draw(app: &mut App) {
 }
 
 /// 返回画面上逻辑坐标 `(x, y)` 处的像素。
+#[cfg(unix)]
 fn pixel(app: &App, (x, y): (f32, f32)) -> u32 {
     let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let (x, y) = ((x * SCALE) as usize, (y * SCALE) as usize);
@@ -418,6 +414,9 @@ fn menu_commands(app: &App) -> Vec<(MenuCommand, bool)> {
                 }
                 crate::app::input::context_menu::MenuEntry::Submenu(_, items) => {
                     flatten(items, out)
+                }
+                crate::app::input::context_menu::MenuEntry::Grid(commands) => {
+                    out.extend(commands.iter().map(|c| (*c, true)));
                 }
                 crate::app::input::context_menu::MenuEntry::Separator => {}
             }

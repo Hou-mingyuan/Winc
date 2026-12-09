@@ -1,7 +1,10 @@
 //! 文件树的测试：放不下的名称、横向滚动、新建条目的输入行、工具栏、固定在顶部的目录，
 //! 紧凑目录，以及在终端中打开。
 
+use winit::keyboard::{Key, NamedKey};
+
 use super::*;
+use crate::keymap::Action;
 
 mod rows;
 
@@ -167,7 +170,8 @@ fn double_clicking_below_the_tree_creates_a_file_in_the_root() {
     double_click(&mut app, blank);
     let input = app.panels.name_input.as_ref().unwrap();
     let root = app.editor.workspace.as_ref().unwrap().root.clone();
-    assert_eq!((&input.dir, input.index, input.depth), (&root, 0, 0));
+    assert_eq!(input.dir, root);
+    assert_eq!(app.name_input_row(), Some((0, 0)));
     assert_eq!(app.focus, Focus::Prompt);
     paint(&mut app);
     assert!(app.name_input_rect().is_some());
@@ -466,21 +470,76 @@ fn single_clicks_preview_files_in_one_tab() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：预览标签（名称倾斜）和设置中的开关。
+/// 文件树中「查找」打开文件树的过滤框（#878）：按名称过滤整个项目，留下上级目录，收起的目录临时
+/// 展开；文件树中 `Esc` 关掉过滤框；文字为空时焦点一离开就关掉。
 #[test]
-#[ignore]
-fn shoot_preview_tab() {
-    let dir = sample_folder("preview-shot");
+fn find_in_the_tree_filters_it_by_name() {
+    let dir = search_folder("tree-filter");
+    std::fs::create_dir_all(dir.join("src/handlers")).unwrap();
+    std::fs::write(dir.join("src/handlers/mod.rs"), "").unwrap();
     let mut app = app_with(&dir, false);
-    app.config.preview_on_click = Some(true);
+    let names = |app: &App| -> Vec<String> {
+        let rows = app.editor.workspace.as_ref().unwrap().rows();
+        rows.iter().map(|e| e.name.clone()).collect()
+    };
+    // `src` 收起时匹配到其中的文件；关掉过滤框后仍然收起。
+    let collapsed = names(&app);
+    app.focus = Focus::Tree;
+    app.run_action(Action::Find);
+    app.edit_field(|f| {
+        f.set_text("main.r");
+        true
+    });
+    assert_eq!(names(&app), ["src", "main.rs"]);
+    // 收起部分中的目录同样按名称找到。
+    app.edit_field(|f| {
+        f.set_text("handler");
+        true
+    });
+    assert_eq!(names(&app), ["src", "handlers"]);
+    app.close_tree_filter();
+    assert_eq!(names(&app), collapsed);
+    app.open_path(&dir.join("src/main.rs"));
     paint(&mut app);
-    let dir = winc_config::files::canonicalize(&dir).unwrap();
-    click_tree_file(&mut app, &dir, "Cargo.toml", 2);
-    click_tree_file(&mut app, &dir, "short.rs", 1);
-    shoot(&mut app, "preview-tab-light");
-    app.open_settings();
-    app.settings_show_page(crate::layout::SettingsPage::Files);
-    app.settings.scroll = app.settings_layout().max_scroll();
-    shoot(&mut app, "preview-tab-settings-light");
+    let before = app.layout.tree;
+    app.focus = Focus::Tree;
+    app.run_action(Action::Find);
+    assert_eq!(app.focus, Focus::TreeFilter);
+    paint(&mut app);
+    let (tree, filter) = (app.layout.tree, app.layout.tree_filter);
+    assert!(filter.w > 0.0 && filter.bottom() <= tree.y);
+    app.edit_field(|f| {
+        f.set_text("MAIN");
+        true
+    });
+    assert_eq!(names(&app), ["src", "main.rs"]);
+    let selected = app.editor.workspace.as_ref().unwrap().selected_entry();
+    assert_eq!(selected.map(|e| e.name.as_str()), Some("main.rs"));
+    // 换了打开的目录：之后的第一次按下就按过滤框中的文字过滤新目录。
+    let other = search_folder("tree-filter-other");
+    app.open_path(&other);
+    let text = app.layout.text;
+    click(&mut app, (text.x + 40.0, text.y + 10.0));
+    assert_eq!(app.editor.workspace.as_ref().unwrap().filter(), "main");
+    assert!(names(&app).contains(&"main.rs".to_owned()));
+    app.open_path(&dir);
+    app.open_path(&dir.join("src/main.rs"));
+
+    // 回到文件树后 `Esc` 关掉过滤框，文件树恢复原样。
+    app.focus = Focus::Tree;
+    app.on_key_tree(&Key::Named(NamedKey::Escape));
+    assert!(app.panels.tree.filter.is_none());
+    assert!(names(&app).len() > 2);
+    assert_eq!(app.focus, Focus::Tree);
+
+    // 没有输入文字就点到编辑区：过滤框关掉，文件树让出的一行收回。
+    app.run_action(Action::Find);
+    paint(&mut app);
+    let text = app.layout.text;
+    click(&mut app, (text.x + 40.0, text.y + 10.0));
+    assert!(app.panels.tree.filter.is_none());
+    paint(&mut app);
+    assert_eq!(app.layout.tree, before);
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
 }

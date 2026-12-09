@@ -19,6 +19,67 @@ fn dir_names_come_from_the_last_part_of_the_address() {
     }
 }
 
+/// 目录名必须是本机上单独的一个名称：克隆时拼接到所选的位置后，不能指向该位置之外，也不能
+/// 被 `git` 当作选项。
+#[test]
+fn addresses_without_a_usable_name_give_none() {
+    for url in [
+        "",
+        "..",
+        "https://host/..",
+        "https://host/.git",
+        "x/--upload-pack=y",
+    ] {
+        assert_eq!(repository_dir_name(url), None, "{url}");
+    }
+    // Windows 上 `C:foo` 是驱动器上的相对路径；末尾的点和空格会被系统去掉。
+    for (name, unix, windows) in [
+        ("repo", true, true),
+        ("a/b", false, false),
+        (r"a\b", false, false),
+        ("..", false, false),
+        ("-x", false, false),
+        ("C:foo", true, false),
+        ("a<b", true, false),
+        ("repo.", true, false),
+        ("repo ", true, false),
+    ] {
+        let valid = if cfg!(windows) { windows } else { unix };
+        assert_eq!(valid_dir_name(name), valid, "{name}");
+    }
+}
+
+/// 各阶段按出现的先后合成总进度，只增不减；远端主机上的阶段不计入，截在多字节字符中间的
+/// 输出等下一段读到后再解码。
+#[test]
+fn clone_progress_combines_the_phases() {
+    let mut progress = CloneProgress::default();
+    assert!(!progress.feed(b"remote: Counting objects: 100% (5/5), done.\n"));
+    assert_eq!(progress.percent(), None);
+    // 接收对象占 80 个百分点。
+    assert!(progress.feed(b"Receiving objects:  50% (1/2)\r"));
+    assert_eq!(progress.percent(), Some(40));
+    assert!(!progress.feed(b"Receiving objects:  50% (1/2), 1.00 MiB | 2.00 MiB/s\r"));
+    progress.feed(b"Receiving objects: 100% (2/2), done.\n");
+    assert_eq!(progress.percent(), Some(80));
+    // 第二个阶段从 80 开始，按用户的语言输出时同样识别。
+    let text = "解析差异中:  40% (2/5)\r".as_bytes();
+    assert!(!progress.feed(&text[..4]));
+    assert!(progress.feed(&text[4..]));
+    assert_eq!(progress.percent(), Some(86));
+    progress.feed(b"Updating files: 100% (3/3), done.\n");
+    assert_eq!(progress.percent(), Some(100));
+}
+
+/// 进度以回车改写的行只按最后的内容计：结论和失败原因都不夹带中途的进度。
+#[test]
+fn progress_lines_count_only_their_last_part() {
+    let done = b"Receiving objects:  50% (1/2)\rReceiving objects: 100% (2/2), done.\n";
+    assert_eq!(summary(done), "Receiving objects: 100% (2/2), done.");
+    let failed = b"Receiving objects:  10%\rReceiving objects:  20%\r\nfatal: early EOF\n";
+    assert_eq!(failure(failed), "early EOF");
+}
+
 #[test]
 fn a_repository_can_be_created_cloned_and_given_remotes() {
     let Some(git) = git_with_shell(Shell::with_vars(std::env::vars_os().collect())) else {
@@ -33,19 +94,36 @@ fn a_repository_can_be_created_cloned_and_given_remotes() {
     commit_first(&git, &source);
 
     // 克隆后配置了指向来源的 `origin`。
-    git.clone_repository(&root, source.to_str().unwrap(), "copy")
+    let cancel = Cancel::default();
+    git.clone_repository(&root, source.to_str().unwrap(), "copy", &cancel, |_| {})
         .unwrap();
     let copy = root.join("copy");
-    let cancel = Cancel::default();
     let remotes = git.remote_list(&copy, &cancel).unwrap();
     assert_eq!(remotes[0].name, "origin");
     assert_eq!(git.default_remote(&copy).unwrap(), "origin");
 
     // 目标目录不为空时由 `git` 报错，不覆盖其中的内容。
+    let url = source.to_str().unwrap();
     assert!(
-        git.clone_repository(&root, source.to_str().unwrap(), "copy")
+        git.clone_repository(&root, url, "copy", &cancel, |_| {})
             .is_err()
     );
+    assert!(copy.join(".git").exists());
+
+    // 取消时删除写了一部分的目录：原本不存在的整个删除，原本为空的保留为空目录。
+    let cancelled = Cancel::default();
+    cancelled.cancel();
+    assert!(
+        git.clone_repository(&root, url, "gone", &cancelled, |_| {})
+            .is_err()
+    );
+    assert!(!root.join("gone").exists());
+    std::fs::create_dir(root.join("empty")).unwrap();
+    assert!(
+        git.clone_repository(&root, url, "empty", &cancelled, |_| {})
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(root.join("empty")).unwrap().count(), 0);
 
     // 只有其他名称的远程时使用第一个；没有远程时报错。
     git.operate(&copy, &["remote", "rename", "--", "origin", "up"])
@@ -66,7 +144,11 @@ fn cloning_refuses_the_ext_protocol() {
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let marker = root.join("ran");
     let url = format!("ext::sh -c touch% {}", marker.display());
-    assert!(git.clone_repository(&root, &url, "copy").is_err());
+    let cancel = Cancel::default();
+    assert!(
+        git.clone_repository(&root, &url, "copy", &cancel, |_| {})
+            .is_err()
+    );
     assert!(!marker.exists());
     let _ = remove_repo(&dir);
 }
@@ -125,6 +207,50 @@ fn a_tag_can_be_pushed_and_deleted_from_the_remote() {
     assert!(exists());
     git.delete_remote_tag(&source, "x").unwrap();
     assert!(!exists());
+    let _ = remove_repo(&dir);
+}
+
+#[test]
+fn a_remote_branch_can_be_deleted() {
+    let Some(git) = git_with_shell(Shell::with_vars(std::env::vars_os().collect())) else {
+        return;
+    };
+    let dir = crate::test_util::scratch("remote-branch-delete");
+    let root = winc_config::files::canonicalize(&dir).unwrap();
+    let source = root.join("source");
+    std::fs::create_dir(&source).unwrap();
+    git.operate(&source, &["init", "-b", "main"]).unwrap();
+    commit_first(&git, &source);
+    git.operate(&source, &["branch", "feat"]).unwrap();
+    git.operate(&root, &["init", "--bare", "-b", "main", "bare"])
+        .unwrap();
+    let bare = root.join("bare");
+    let url = bare.to_str().unwrap();
+    git.operate(&source, &["remote", "add", "--", "origin", url])
+        .unwrap();
+    git.operate(&source, &["push", "-u", "origin", "main", "feat"])
+        .unwrap();
+
+    let exists = || {
+        git.operate(&bare, &["rev-parse", "--verify", "refs/heads/feat"])
+            .is_ok()
+    };
+    assert!(exists());
+    // 同名标签不能让 `push --delete` 歧义：删除的是分支引用。
+    git.operate(&source, &["tag", "feat"]).unwrap();
+    git.operate(
+        &source,
+        &["push", "--end-of-options", "origin", "refs/tags/feat"],
+    )
+    .unwrap();
+    git.delete_remote_branch(&source, "origin", "feat").unwrap();
+    assert!(!exists());
+    assert!(
+        git.operate(&bare, &["rev-parse", "--verify", "refs/tags/feat"])
+            .is_ok()
+    );
+    // 远程已无该分支：再删一次时改为 prune，不报错。
+    git.delete_remote_branch(&source, "origin", "feat").unwrap();
     let _ = remove_repo(&dir);
 }
 

@@ -17,11 +17,16 @@ impl App {
     ) -> Self {
         // 启动时打开的目录在界面创建之前读入，此处补充设置文件树的显示方式。
         let compact = config.compact_folders != Some(false);
+        let sort_order = config.tree_sort_order.unwrap_or_default();
+        let details = config.tree_show_details == Some(true);
         let staging = config.git_staging_area == Some(true);
         let docked =
             config.git_log_placement.unwrap_or_default() == winc_config::LogPlacement::Panel;
+        let mut needs_rescan = false;
         if let Some(ws) = &mut editor.workspace {
             ws.set_compact(compact);
+            needs_rescan = ws.set_sort_order(sort_order);
+            needs_rescan |= ws.set_details(details);
         }
         // 启动时恢复的标签同样计入最近打开的文件，当前标签排在最前。
         let recent_files = {
@@ -52,6 +57,7 @@ impl App {
             editor,
             terminal: terminal::TerminalPanel::default(),
             run: terminal::run::RunConfigs::default(),
+            remote_projects: Default::default(),
             store: crate::app::settings::Store {
                 saved_config: config.clone(),
                 config_path: None,
@@ -68,6 +74,7 @@ impl App {
             one_off: Default::default(),
             palette,
             themes,
+            themes_edited_at: None,
             fonts,
             metrics,
             focus: Focus::Editor,
@@ -79,7 +86,9 @@ impl App {
                 mouse: (0.0, 0.0),
                 drag: Drag::None,
                 last_click: None,
+                pressed_tab: None,
                 title_click: None,
+                expand_tab: None,
                 close_pressed: None,
                 control_pressed: None,
                 cursor_icon: CursorIcon::Default,
@@ -101,10 +110,9 @@ impl App {
                 sticky_cache: None,
                 wraps: Arc::default(),
                 compares: Default::default(),
-                line_tokens: Default::default(),
-                minimap_rows: Default::default(),
+                minimap: Default::default(),
                 max_scroll_x: None,
-                line_widths: ((winc_editor::DocumentId(0), 0, 0), Default::default()),
+                line_widths: ((winc_editor::DocumentId(0), 0, 0, 0), Default::default()),
                 ruler_cache: None,
                 highlight_pending: false,
                 brace_cache: None,
@@ -166,6 +174,7 @@ impl App {
             },
             overlays: crate::app::input::Overlays {
                 form_dialog: None,
+                parked_dialog: None,
                 alert: None,
                 picker: Default::default(),
                 context_menu: None,
@@ -182,6 +191,7 @@ impl App {
                 find: Default::default(),
                 goto_input: None,
                 prompt_kind: PromptKind::GoTo,
+                goto_origin: None,
             },
             word_highlights: Vec::new(),
             search_dialog: Default::default(),
@@ -205,6 +215,7 @@ impl App {
                 ordered: None,
             },
             history: crate::app::workspace::History {
+                pending_recent: Vec::new(),
                 files: recent_files,
                 commands: Vec::new(),
                 closed: Vec::new(),
@@ -215,6 +226,7 @@ impl App {
             settings: SettingsState::default(),
             format: FormatState::new(formatter()),
             http: Default::default(),
+            hex_copy: Default::default(),
             git: {
                 let mut git = git::GitState::default();
                 git.commit.set_compact(compact);
@@ -251,13 +263,20 @@ impl App {
             opening: crate::app::lifecycle::Opening {
                 cascade: None,
                 fullscreen: false,
+                terminal: false,
                 #[cfg(all(unix, not(target_os = "macos")))]
                 activation: None,
+                #[cfg(all(unix, not(target_os = "macos")))]
+                handoff: None,
             },
         };
         if app.config.vim_enabled == Some(true) {
             app.vim_apply_config();
         }
+        if needs_rescan {
+            app.rescan_tree(|_| {});
+        }
+        app.prepare_remote_servers(true);
         app
     }
 
@@ -322,6 +341,11 @@ impl App {
             let menu = proxy.clone();
             crate::macos::on_menu_command(move |tag| {
                 let _ = menu.send_event(UserEvent::MenuCommand(tag));
+            });
+            // 菜单栏的命令菜单在应用层处理完事件后建立（见 `App::sync_command_menus`）。
+            let commands = proxy.clone();
+            crate::macos::on_command_menus(move |tag| {
+                let _ = commands.send_event(UserEvent::CommandMenu(tag));
             });
             let folder = proxy.clone();
             crate::macos::on_folder_menu(status::breadcrumb::macos_folder_items, move |path| {

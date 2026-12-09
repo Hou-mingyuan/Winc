@@ -162,7 +162,7 @@ fn diff_right_side_edits_the_file_and_takes_hunks_from_the_left() {
         1
     );
 
-    // 在右侧点击放置光标：文件在后台打开，差异标签仍是当前标签。
+    // 在右侧点击放置光标：文件未打开时是只读光标，不为此打开文件。
     paint(&mut app);
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     let parts = app.diff_parts(view);
@@ -171,18 +171,16 @@ fn diff_right_side_edits_the_file_and_takes_hunks_from_the_left() {
         pane.text.x + 30.0,
         parts.body.y + app.fonts.line_height * 0.5,
     );
+    let read_caret = |app: &App| {
+        let view = app.editor.active().unwrap().diff.as_deref().unwrap();
+        (!view.editing)
+            .then(|| view.read_caret().map(|c| c.0))
+            .flatten()
+    };
     click(&mut app, at);
-    assert_eq!(app.editor.documents.len(), tabs + 1);
+    assert_eq!(app.editor.documents.len(), tabs);
     assert!(app.editor.active().unwrap().diff.is_some());
-    assert!(
-        app.editor
-            .active()
-            .unwrap()
-            .diff
-            .as_deref()
-            .unwrap()
-            .editing
-    );
+    assert_eq!(read_caret(&app), Some(RIGHT));
 
     // 左侧：拖选一段，⌘C 复制；右侧的光标关闭。
     let lh = app.fonts.line_height;
@@ -205,19 +203,13 @@ fn diff_right_side_edits_the_file_and_takes_hunks_from_the_left() {
     let view = app.editor.active().unwrap().diff.as_deref().unwrap();
     assert_eq!(view.read_selected().unwrap(), view.old.text.to_string());
     click(&mut app, at);
-    assert!(
-        app.editor
-            .active()
-            .unwrap()
-            .diff
-            .as_deref()
-            .unwrap()
-            .read_selection
-            .is_none()
-    );
+    assert_eq!(read_caret(&app), Some(RIGHT));
 
-    // 键入的字符写入文件，差异随之重新比较；撤销也是文件的撤销。
+    // 键入的字符才在后台打开文件，差异标签仍是当前标签。字符写入文件，差异随之重新比较，撤销
+    // 也是文件的撤销。
     assert!(app.diff_edit_text("X"));
+    assert_eq!(app.editor.documents.len(), tabs + 1);
+    assert!(app.editor.active().unwrap().diff.is_some());
     let source = app
         .editor
         .documents
@@ -302,7 +294,7 @@ fn a_read_only_right_side_selects_and_copies_like_the_left() {
         side("let old = 1;\n"),
         side("let fresh = 2;\nlet more = 3;\n"),
     );
-    app.editor.show_diff_in(None, "main.rs", view);
+    app.editor.show_diff_in(None, "main.rs", view, None);
     paint(&mut app);
 
     let at = |app: &App, side: usize, line: usize, col: usize, gutter: bool| {
@@ -421,4 +413,55 @@ fn the_text_cursor_leaves_diff_scrollbars_and_folds() {
     let bar = (left.x + 8.0, left.bottom() - 4.0);
     assert_eq!(cursor(&mut app, bar), CursorIcon::Default);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 并排时「»」在左侧行号外、改动勾选框在右侧行号外，各自让出外侧的折叠箭头；行勾选框贴着
+/// 连接带。没有按钮的比较只留折叠箭头的宽度。
+#[test]
+fn split_buttons_sit_outside_the_line_numbers() {
+    use crate::app::diff::DIFF_GUTTER_PAD;
+    use winc_editor::diff_view::{DiffSide, DiffView, LEFT, RIGHT};
+    let Some((mut app, root)) = git_app("git-diff-split-buttons", true) else {
+        return;
+    };
+    let file = root.join("src/main.rs");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replace("let value_5 = 5;", "let value_5 = 500;"),
+    )
+    .unwrap();
+    app.git_refresh();
+    app.git_preview_changes(&file);
+    paint(&mut app);
+    let parts = app.diff_parts(app.editor.active().unwrap().diff.as_deref().unwrap());
+    let [left, right] = parts.panes;
+    let hit = |target: DiffTarget| {
+        (app.hits.diff.iter())
+            .find(|(_, t)| *t == target)
+            .map(|(r, _)| *r)
+            .unwrap_or_else(|| panic!("{target:?}"))
+    };
+    let revert = hit(DiffTarget::Revert(0));
+    assert!(revert.x >= left.text.right() + DIFF_GUTTER_PAD && revert.right() <= left.gutter.x);
+    let include = hit(DiffTarget::Include(0));
+    assert!(include.x >= right.gutter.right() && include.right() <= right.text.x - DIFF_GUTTER_PAD);
+    let hunk = &app.editor.active().unwrap().diff.as_deref().unwrap().hunks[0];
+    let (old, new) = (hunk.old.start, hunk.new.start);
+    assert_eq!(
+        hit(DiffTarget::IncludeLine(LEFT, old)).right(),
+        parts.ribbon.x
+    );
+    assert_eq!(
+        hit(DiffTarget::IncludeLine(RIGHT, new)).x,
+        parts.ribbon.right()
+    );
+
+    // 只读的差异（如历史版本）没有按钮，行号外侧只留折叠箭头。
+    let side = |text: &str| DiffSide::new("", text, None, winc_syntax::detect("a.txt"));
+    let view = DiffView::new(side("a\n"), side("b\n"));
+    let parts = crate::app::diff::diff_parts(app.layout.editor, &view, app.metrics.cell, None);
+    let [left, right] = parts.panes;
+    assert_eq!(left.gutter.x - left.text.right(), DIFF_GUTTER_PAD);
+    assert_eq!(right.text.x - right.gutter.right(), DIFF_GUTTER_PAD);
 }

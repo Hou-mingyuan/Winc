@@ -2,13 +2,6 @@
 
 use super::*;
 
-impl Palette {
-    /// 返回默认的深色（`dark` 为 `true`）或浅色主题，供测试和截图使用。
-    pub fn for_dark(dark: bool) -> &'static Palette {
-        if dark { &WINC_NIGHT } else { &WINC_DAY }
-    }
-}
-
 #[test]
 fn file_kinds_follow_whole_names_then_extensions() {
     use FileGlyph::*;
@@ -251,6 +244,15 @@ fn winc_themes_are_comfortable_and_readable() {
             "{id} accent fill"
         );
         assert!(contrast(p.text, p.selection) >= 4.5, "{id} selection");
+        // 删除的标记是没有色相的小三角，按非文字图形的标准不低于 3:1。
+        let deleted = ratio(p.diff_deleted.mark);
+        assert!(deleted >= 3.0, "{id} deleted mark: {deleted:.2}");
+        // 差异里改了的字要从整行底色中分得出，其上的文字仍然清晰。
+        for shade in [p.diff_modified, p.diff_added, p.diff_deleted] {
+            let word = contrast(shade.word, shade.line);
+            assert!(word >= 1.3, "{id} changed word: {word:.2}");
+            assert!(contrast(p.syntax_text, shade.word) >= 4.5, "{id} word text");
+        }
         let syntax = [
             p.syntax_keyword,
             p.syntax_builtin,

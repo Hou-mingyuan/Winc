@@ -534,6 +534,26 @@ fn bookmarks_jump_list_and_survive_closing_and_restarting() {
     assert!(!app.overlays.picker.open);
     assert_eq!(line_of(&app), 1);
 
+    // 卡片标题行的「在底部显示」：书签放进底部面板，之后增删的书签随之列出，回车跳到选中的
+    // 书签。
+    app.run_action(Action::ListBookmarks);
+    paint(&mut app);
+    let (dock, _) = app.hits.picker_parts[0];
+    click(&mut app, (dock.x + dock.w / 2.0, dock.y + dock.h / 2.0));
+    assert!(!app.overlays.picker.open && app.docked_search_shown());
+    let kind = crate::app::editor::definition::PlacesKind::Bookmarks;
+    assert_eq!(app.search_dialog.pinned, Some(kind));
+    assert_eq!(app.search_dialog.hits.len(), 2);
+    go(&mut app, 0);
+    app.run_action(Action::ToggleBookmark);
+    app.poll_search_dialog(std::time::Instant::now());
+    assert_eq!(app.search_dialog.hits.len(), 3);
+    app.search_dialog_select(2);
+    app.search_dialog_accept();
+    assert_eq!(line_of(&app), 3);
+    go(&mut app, 0);
+    app.run_action(Action::ToggleBookmark);
+
     // 关闭标签后重新打开：书签仍在。
     app.close_tab(0);
     app.open_path(&main);
@@ -940,6 +960,47 @@ fn unicode_escapes_convert_both_ways() {
     assert_eq!(
         text(&app),
         "greeting=\\u4F60\\u597D\nemoji=\\uD83D\\uDE00\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 列出书签：当前文档的书签在前，其余文件（已打开的和只在现场里保存的）按路径排列；选中没有打开
+/// 的文件的书签时打开该文件并跳转，行号超出末尾时停在最后一行。
+#[test]
+fn listed_bookmarks_cover_the_workspace_and_open_closed_files() {
+    let dir = search_folder("workspace-bookmarks");
+    let (main, config) = (dir.join("src/main.rs"), dir.join("src/config.rs"));
+    let mut app = app_with(&main, false);
+    let mark = |app: &mut App, line: usize| {
+        let at = app.editor.active().unwrap().text().line_start(line);
+        app.select(at, at);
+        app.run_action(Action::ToggleBookmark);
+    };
+    // config.rs 的书签在关闭标签后保存在现场里。
+    app.open_path(&config);
+    mark(&mut app, 2);
+    let tab = app
+        .editor
+        .index_of(app.editor.active().unwrap().id)
+        .unwrap();
+    app.close_tab(tab);
+    mark(&mut app, 3);
+    mark(&mut app, 1);
+
+    let first = app.editor.active().map(|doc| doc.id);
+    let places = app.bookmark_places(first);
+    let rows: Vec<_> = places
+        .iter()
+        .map(|p| (p.relative.as_str(), p.line))
+        .collect();
+    assert_eq!(rows, [("main.rs", 1), ("main.rs", 3), ("config.rs", 2)]);
+
+    app.open_bookmark(first, &config, 99);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.path.as_deref(), Some(config.as_path()));
+    assert_eq!(
+        doc.text().line_of(doc.selection.head),
+        doc.text().line_count() - 1
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

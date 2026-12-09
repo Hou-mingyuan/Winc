@@ -15,6 +15,10 @@ use crate::app::animation::{Clock, LATEX_STATUS_MOTION};
 use crate::app::input::context_menu::{MenuLabel, MenuTarget};
 use crate::app::{App, UserEvent};
 
+mod focus;
+
+pub(crate) use focus::paragraph_lines;
+
 /// 找主文件时向上看的目录层数。
 const ROOT_SEARCH_DEPTH: usize = 3;
 /// 找主文件时读的 `.tex` 文件最大字节数。
@@ -151,7 +155,7 @@ impl App {
     /// 返回当前标签里能编译成 PDF 的 LaTeX 文档和它的路径。
     fn latex_doc(&self) -> Option<(DocumentId, PathBuf)> {
         let doc = self.editor.active()?;
-        if doc.preview_kind() != Some(PreviewKind::Latex) || !winc_preview::pdf::supported() {
+        if doc.preview_kind() != Some(PreviewKind::Latex) {
             return None;
         }
         let path = doc.path.clone().filter(|p| latex::compiles_here(p))?;
@@ -852,7 +856,11 @@ fn candidates(path: &Path, folder: Option<&Path>) -> Vec<(PathBuf, String)> {
     reason = "编译只在本机进行，见 `latex::compiles_here`"
 )]
 fn read_synctex(job: &Job) -> Option<Synctex> {
-    Synctex::read(&std::fs::read(&job.synctex).ok()?, &job.dir)
+    Synctex::read(
+        &std::fs::read(&job.synctex).ok()?,
+        &job.dir,
+        winc_editor::encoding::region(),
+    )
 }
 
 /// 返回错误所在的文件名和行号。

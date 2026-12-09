@@ -69,7 +69,7 @@ fn the_log_opens_in_a_panel_below_the_editor() {
 }
 
 /// 「移至编辑区」把日志变成编辑区的标签、关闭面板；标签栏右端的「移至面板」再移回去，选中的
-/// 提交不变。
+/// 提交不变。两个按钮不改设置中的日志位置：移到编辑区的日志关闭后，状态栏仍有 Git 面板开关。
 #[test]
 fn the_log_moves_between_the_panel_and_an_editor_tab() {
     let Some((mut app, root)) = panel_app("git-panel-move", false) else {
@@ -89,6 +89,12 @@ fn the_log_moves_between_the_panel_and_an_editor_tab() {
     assert!(app.git.panel.docked && app.git_panel_shown());
     assert!(!app.editor.documents.iter().any(|d| d.log.is_some()));
     assert_eq!(app.log_view().unwrap().selected, Some(1));
+
+    app.press_git_panel(PanelHit::ToEditor);
+    app.run_action(Action::CloseTab);
+    assert!(app.git.panel.docked && app.git_panel_button());
+    let placement = app.config.git_log_placement;
+    assert_eq!(placement, Some(winc_config::LogPlacement::Panel));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -135,8 +141,8 @@ fn a_maximized_panel_takes_the_input_over_the_sidebar() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 设置里的「日志位置」：改为编辑区时已打开的日志变成编辑区的标签，并写入配置；面板上的
-/// 「移至面板」改的是同一项；启动时按配置决定日志在哪里。
+/// 设置里的「日志位置」：改为编辑区时已打开的日志变成编辑区的标签，并写入配置；启动时按配置
+/// 决定日志在哪里。
 #[test]
 fn the_log_placement_setting_moves_the_logs_and_is_remembered() {
     use winc_config::LogPlacement;
@@ -147,8 +153,7 @@ fn the_log_placement_setting_moves_the_logs_and_is_remembered() {
     app.set_log_placement(LogPlacement::Editor);
     assert!(!app.git.panel.docked && !app.git_panel_shown());
     assert!(app.editor.active().unwrap().log.is_some());
-    app.press_git_panel(PanelHit::ToPanel);
-    assert_eq!(app.config.git_log_placement, Some(LogPlacement::Panel));
+    app.set_log_placement(LogPlacement::Panel);
     assert!(app.git_panel_shown());
     // 另一个窗口改了配置文件：本窗口随之移动日志。
     let mut config = app.config.clone();
@@ -196,6 +201,46 @@ fn editor_keys_stay_with_the_editor_unless_the_panel_has_focus() {
     app.focus = Focus::LogFilter;
     app.run_action(Action::CloseTab);
     assert!(app.git.panel.docs.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 面板中的文件历史：选中提交即打开该文件的差异，焦点留在列表；差异里的「下一个」换到更早的
+/// 提交。
+#[test]
+fn file_history_previews_the_selected_commit() {
+    let Some((mut app, root)) = panel_app("git-panel-file-history", false) else {
+        return;
+    };
+    let file = root.join("history.txt");
+    for text in ["one\n", "two\n", "three\n"] {
+        std::fs::write(&file, text).unwrap();
+        git_in(&root, &["add", "history.txt"]);
+        git_in(&root, &["commit", "-q", "-m", text.trim()]);
+    }
+    app.git_refresh();
+    app.git_file_history(&file);
+    paint(&mut app);
+    // 刚打开历史时不自动打开差异。
+    assert!(app.editor.active().is_none_or(|d| d.diff.is_none()));
+
+    let shown = |app: &App| {
+        let diff = app.editor.active().unwrap().diff.as_deref().unwrap();
+        (diff.old.text.to_string(), diff.new.text.to_string())
+    };
+    app.press_log(LogTarget::Row(0));
+    paint(&mut app);
+    shoot_if_asked(&mut app, "git-panel-file-history");
+    assert_eq!(shown(&app), ("two\n".into(), "three\n".into()));
+    assert_eq!(app.focus, Focus::GitPanel);
+    app.log_key(&Key::Named(NamedKey::ArrowDown));
+    paint(&mut app);
+    assert_eq!(shown(&app), ("one\n".into(), "two\n".into()));
+    assert_eq!(app.focus, Focus::GitPanel);
+
+    app.focus = Focus::Editor;
+    assert!(app.step_history_commit(true));
+    paint(&mut app);
+    assert_eq!(shown(&app).1, "one\n");
     let _ = std::fs::remove_dir_all(&root);
 }
 

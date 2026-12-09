@@ -115,7 +115,7 @@ fn new_todos_are_confirmed_before_committing() {
 }
 
 /// 提交前格式化：开着时要提交的文件先用格式化工具整理再提交，勾选式和暂存视图都是；关着时
-/// 照原样提交。
+/// 照原样提交。提交前修复同时开着时先修复、再格式化，其中一步失败时照原样提交。
 #[cfg(unix)]
 #[test]
 fn files_are_reformatted_before_committing() {
@@ -172,6 +172,30 @@ fn files_are_reformatted_before_committing() {
     app.git_commit();
     app.poll_commit();
     assert_eq!(committed("src/main.rs"), "fn third() {}\n");
+
+    // 修复只认小写的 `fn`：先格式化就改不到，看得出先后。
+    let fix = "sed s/fn/pubfn/".to_owned();
+    app.config.fix_commands.insert("rust".to_owned(), fix);
+    app.run_commit_button_command(MenuCommand::CommitFix);
+    app.run_commit_button_command(MenuCommand::CommitReformat);
+    std::fs::write(root.join("src/main.rs"), "fn fourth() {}\n").unwrap();
+    git_in(&root, &["add", "src/main.rs"]);
+    app.git_refresh();
+    app.git.commit.message.set_text("修复");
+    app.git_commit();
+    app.poll_commit();
+    assert_eq!(committed("src/main.rs"), "PUBFN FOURTH() {}\n");
+    // 修复之后格式化失败：修复的结果也不写下，文件照原样提交。
+    app.config
+        .format_commands
+        .insert("rust".to_owned(), "false".to_owned());
+    std::fs::write(root.join("src/main.rs"), "fn fifth() {}\n").unwrap();
+    git_in(&root, &["add", "src/main.rs"]);
+    app.git_refresh();
+    app.git.commit.message.set_text("修复失败");
+    app.git_commit();
+    app.poll_commit();
+    assert_eq!(committed("src/main.rs"), "fn fifth() {}\n");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -321,48 +345,4 @@ fn commit_and_sync_pulls_then_pushes() {
     }
     assert_eq!(pushed(), want);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：首行过长时按钮一行右侧的提示（`commit-hint`），以及提交按钮展开的菜单
-/// （`commit-button-menu`），菜单里有最近的提交信息和共同作者。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_commit_compose() {
-    let Some((mut app, root)) = git_app("git-compose-shot", false) else {
-        return;
-    };
-    let made = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args([
-            "-c",
-            "user.name=Alice Chen",
-            "-c",
-            "user.email=alice@example.com",
-        ])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(["commit", "-q", "--allow-empty", "-m", "Alice 的提交"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    assert!(made);
-    app.update_state(|state| {
-        state.remember_commit_message("日志刷新后保留选中的提交");
-        state.remember_commit_message("修复登录页的焦点顺序\n\n按 Tab 时跳过隐藏的按钮");
-    });
-    app.git_refresh();
-    app.git_refresh();
-    app.run_action(Action::ShowCommit);
-    app.layout.sidebar.w = 420.0;
-    app.relayout();
-    let long =
-        "提交视图：把其他仓库的暂存内容和当前仓库一起提交，并在部分失败时写明哪些仓库已经提交";
-    app.git.commit.message.set_text(long);
-    paint(&mut app);
-    shoot(&mut app, "commit-hint");
-    app.git.commit.message.set_text("修复");
-    paint(&mut app);
-    let menu = app.commit_parts().commit_menu;
-    app.open_context_menu(MenuTarget::CommitButton, (menu.x, menu.bottom()));
-    shoot(&mut app, "commit-button-menu");
-    let _ = std::fs::remove_dir_all(&root);
 }

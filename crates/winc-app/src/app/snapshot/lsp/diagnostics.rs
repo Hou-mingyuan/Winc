@@ -1,74 +1,9 @@
 //! 诊断的显示：概览标尺上的标记、未使用与弃用的文字样式，以及合并悬停说明和快速修复的
 //! 诊断卡片。
 
-use winc_lsp::{Diagnostic, DiagnosticTags, Position, PositionEncoding, Range, Severity, SyncKind};
-
 use super::interactive::{idle, ready};
 use super::*;
 use crate::app::input::context_menu::MenuTarget;
-
-/// 返回第 `line` 行 `start..end` 列（UTF-16）的诊断。
-fn item(
-    line: usize,
-    (start, end): (usize, usize),
-    severity: Severity,
-    tags: DiagnosticTags,
-) -> Diagnostic {
-    Diagnostic {
-        range: Range {
-            start: Position {
-                line,
-                character: start,
-            },
-            end: Position {
-                line,
-                character: end,
-            },
-        },
-        severity: Some(severity),
-        message: format!("{severity:?}"),
-        source: Some("sample".into()),
-        code: None,
-        tags,
-    }
-}
-
-/// 未使用的标记。
-const UNNECESSARY: DiagnosticTags = DiagnosticTags {
-    unnecessary: true,
-    deprecated: false,
-};
-
-/// 弃用的标记。
-const DEPRECATED: DiagnosticTags = DiagnosticTags {
-    unnecessary: false,
-    deprecated: true,
-};
-
-/// 带未使用的导入、弃用的调用和未使用的变量的示例代码，其后补足 `rows` 行；`dark` 为是否使用
-/// 深色配色。
-fn tagged_app(name: &str, rows: usize, dark: bool) -> (App, PathBuf) {
-    let dir = sample_folder(name);
-    let file = dir.join("tagged.rs");
-    let mut code = String::from(
-        "use std::fmt;\nfn main() {\n    let old = legacy();\n    let unused = 1;\n}\n",
-    );
-    code.push_str(&"// filler\n".repeat(rows));
-    std::fs::write(&file, code).unwrap();
-    let mut app = app_with(&file, dark);
-    app.config.lsp_enabled = Some(true);
-    let doc = app.editor.active_mut().unwrap();
-    doc.attach_lsp(PositionEncoding::Utf16, SyncKind::None)
-        .unwrap();
-    let items = vec![
-        item(0, (4, 12), Severity::Hint, UNNECESSARY),
-        item(2, (14, 20), Severity::Hint, DEPRECATED),
-        item(3, (8, 14), Severity::Warning, UNNECESSARY),
-    ];
-    assert!(doc.set_lsp_diagnostics(doc.revision, items));
-    paint(&mut app);
-    (app, dir)
-}
 
 /// 统计 `rect` 中颜色接近 `color` 的像素数。
 pub(super) fn count(app: &App, rect: Rect, color: Color) -> usize {
@@ -172,55 +107,90 @@ fn diagnostic_card_merges_hover_and_opens_quick_fixes() {
     finish_server_fixture(app, dir);
 }
 
-/// 截取合并说明与快速修复的诊断卡片、点「快速修复」后的分组菜单、跳转后带「快速修复」的卡片，
-/// 以及未使用、弃用的文字和概览标尺上的标记；浅色与深色各一组，深色的文件名以 `-dark` 结尾。
-#[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_lsp_diagnostic_card() {
-    for dark in [false, true] {
-        let tag = if dark { "-dark" } else { "" };
-        let (mut app, dir, _) = ready("shot-lsp-card");
-        use_theme(&mut app, dark);
-        hover_card(&mut app);
-        shoot(&mut app, &format!("lsp-diagnostic-card{tag}"));
-        let fix = app.hits.lsp_diagnostic_card.unwrap().fix.unwrap();
-        app.on_mouse_move(fix.x + fix.w / 2.0, fix.y + fix.h / 2.0);
-        shoot(&mut app, &format!("lsp-diagnostic-card-fix{tag}"));
-        app.on_mouse_down(MouseButton::Left);
-        shoot(&mut app, &format!("lsp-quick-fix-menu{tag}"));
-        // 跳转到诊断后，光标处的代码操作到达时卡片补上「快速修复」。
-        app.dismiss_popup();
-        app.jump_to(1, 0, 0);
-        app.run_action(crate::keymap::Action::LspNextProblem);
-        idle(&mut app);
-        wait_for(&mut app, |app| {
-            let hint = app.jumps.name_hint.as_ref();
-            hint.and_then(|hint| hint.card.as_ref())
-                .is_some_and(|card| app.lsp_quick_fix_ready(card))
-        });
-        shoot(&mut app, &format!("lsp-diagnostic-jump-fix{tag}"));
-        finish_server_fixture(app, dir);
+/// 返回服务器收到的拉取诊断请求的原文，按收到的顺序排列。
+fn pulls(trace: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(trace).unwrap_or_default();
+    let lines = text
+        .lines()
+        .filter(|line| line.contains(r#""textDocument/diagnostic""#));
+    lines.map(str::to_owned).collect()
+}
 
-        let (mut app, dir) = tagged_app("shot-lsp-tags", 300, dark);
-        let doc = app.editor.active_mut().unwrap();
-        let mut items = vec![
-            item(0, (4, 12), Severity::Hint, UNNECESSARY),
-            item(2, (14, 20), Severity::Hint, DEPRECATED),
-            item(3, (8, 14), Severity::Warning, UNNECESSARY),
-        ];
-        for (line, severity) in [(40, Severity::Warning), (41, Severity::Warning)]
-            .into_iter()
-            .chain([(120, Severity::Warning), (200, Severity::Warning)])
-            .chain([
-                (90, Severity::Error),
-                (200, Severity::Error),
-                (260, Severity::Error),
-            ])
-        {
-            items.push(item(line, (0, 2), severity, DiagnosticTags::default()));
-        }
-        assert!(doc.set_lsp_diagnostics(doc.revision, items));
-        shoot(&mut app, &format!("lsp-diagnostic-styles{tag}"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+/// 推进防抖计时，等到拉取请求都已应答并处理。
+fn settle(app: &mut App) {
+    idle(app);
+    wait_for(app, |app| !app.lsp_pulls_waiting());
+}
+
+/// 返回当前文档的诊断范围和说明。
+fn pulled(app: &App) -> Vec<(std::ops::Range<usize>, String)> {
+    let doc = app.editor.active().unwrap();
+    let items = doc.lsp_diagnostics(0..usize::MAX);
+    items
+        .map(|(range, item)| (range, item.message.clone()))
+        .collect()
+}
+
+/// 声明拉取诊断的服务器（见 `SERVER` 的 `pull`）在文档打开后收到请求，完整结果成为文档的诊断。
+/// 编辑后的请求带上前次结果的标识，服务器答复未变时诊断保留。服务器要求刷新诊断时客户端答复
+/// 空结果并重新请求，新的完整结果替换原来的诊断。
+#[test]
+fn pulled_diagnostics_survive_an_unchanged_report_and_follow_a_refresh() {
+    let (mut app, dir, key, trace) = server_app("lsp-pull", false);
+    let uri = key.args[0].to_string_lossy();
+    let program = key.program.display();
+    let command = format!("\"{program}\" \"{uri}\" \"{}\" pull", trace.display());
+    app.config.lsp_commands.insert("rust".into(), vec![command]);
+    app.config.lsp_auto_start = Some(true);
+    app.forget_lsp_probes();
+    let id = app.editor.active().unwrap().id;
+    app.probe_lsp(id, false);
+    wait_for(&mut app, |app| app.editor.active().unwrap().lsp_attached());
+    settle(&mut app);
+    assert_eq!(pulled(&app), [(3..7, "Pulled problem".to_owned())]);
+    let first = pulls(&trace);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains(r#""identifier":"fake""#));
+    assert!(!first[0].contains("previousResultId"));
+
+    app.jump_to(1, 0, 0);
+    app.run(winc_editor::Command::Insert("x".into()));
+    settle(&mut app);
+    let asked = pulls(&trace);
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].contains(r#""previousResultId":"r1""#));
+    assert_eq!(pulled(&app), [(3..7, "Pulled problem".to_owned())]);
+
+    app.lsp_saved(id);
+    wait_for(&mut app, |app| app.lsp_pulls_waiting());
+    settle(&mut app);
+    assert_eq!(pulled(&app), [(3..7, "Pulled again".to_owned())]);
+    let text = std::fs::read_to_string(&trace).unwrap();
+    assert!(text.contains(r#"{"jsonrpc":"2.0","id":"refresh-1","result":null}"#));
+    let asked = pulls(&trace);
+    assert_eq!(asked.len(), 3);
+    assert!(asked[2].contains(r#""previousResultId":"r1""#));
+    finish_server_fixture(app, dir);
+}
+
+/// 指针在诊断卡片上时按下修饰键卡片保持显示；右上角的按钮复制诊断。
+#[test]
+fn diagnostic_card_stays_for_modifiers_and_copies_from_its_button() {
+    let (mut app, dir, _) = ready("lsp-card-button");
+    hover_card(&mut app);
+    let Hover::LspDiagnostic(index) = app.pointer.hover else {
+        panic!("{:?}", app.pointer.hover);
+    };
+    let message = app.lsp_pointer_card(index).unwrap().entries[0]
+        .message
+        .clone();
+    let hit = app.hits.lsp_diagnostic_card.unwrap();
+    app.on_mouse_move(hit.card.x + hit.card.w / 2.0, hit.card.y + 14.0);
+    app.modifiers_changed(winit::keyboard::ModifiersState::CONTROL);
+    paint(&mut app);
+    let copy = app.hits.lsp_diagnostic_card.unwrap().copy.unwrap();
+    click(&mut app, (copy.x + copy.w / 2.0, copy.y + copy.h / 2.0));
+    let copied = app.clipboard.copied.clone().unwrap();
+    assert!(copied.starts_with(&*message), "{copied}");
+    finish_server_fixture(app, dir);
 }

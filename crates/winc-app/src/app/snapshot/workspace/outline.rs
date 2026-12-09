@@ -1,5 +1,5 @@
-//! 文件视图底部大纲的测试：展开、收起与调整高度，符号树与层级、光标所在符号的高亮、收起与
-//! 展开符号、收起状态的记忆、点击与键盘跳转、编辑后的延迟刷新，以及没有符号时的说明。
+//! 大纲的测试：符号树与层级、光标所在符号的高亮、收起与展开符号、收起状态的记忆、点击与键盘
+//! 跳转、编辑后的延迟刷新、没有符号时的说明，以及放在编辑区右侧时的位置和宽度。
 
 use std::time::Instant;
 
@@ -212,51 +212,85 @@ fn edits_refresh_the_outline_after_a_pause() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：大纲展开，光标在 `parent` 里、鼠标停在 `load_config` 上；大纲收起，鼠标停在标题行上；没有
-/// 大纲时的说明。深浅两套配色。
+/// 大纲移到右侧辅助栏成为标签，下方的终端留在原处；再移到下方辅助栏；关闭标签后回到文件树
+/// 下方，`⌘7` 在侧栏中显示它。
 #[test]
-#[ignore]
-fn shoot_outline() {
-    for dark in [false, true] {
-        let (mut app, dir) = outline_app("outline-shot", dark);
-        app.go_to(5, 4, 0);
-        paint(&mut app);
-        let row = app
-            .hits
-            .outline
-            .iter()
-            .find(|(_, t)| *t == OutlineTarget::Row(3))
-            .unwrap()
-            .0;
-        app.on_mouse_move(row.x + 40.0, row.y + row.h / 2.0);
-        shoot(
-            &mut app,
-            if dark {
-                "outline-dark"
-            } else {
-                "outline-light"
-            },
-        );
-        // 收起后鼠标停在标题行上：悬停的底色与上面的分隔线、下面的卡片边缘都留有空隙。
-        app.press_outline(OutlineTarget::Header);
-        paint(&mut app);
-        let header = app.outline_header();
-        app.on_mouse_move(header.x + 60.0, header.y + header.h / 2.0);
-        let name = if dark {
-            "outline-closed-dark"
-        } else {
-            "outline-closed-light"
-        };
-        shoot(&mut app, name);
-        // 二进制文件没有大纲：说明在列表里居中。
-        app.press_outline(OutlineTarget::Header);
-        app.open_path(&dir.join("data.bin"));
-        let name = if dark {
-            "outline-empty-dark"
-        } else {
-            "outline-empty-light"
-        };
-        shoot(&mut app, name);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+fn the_outline_moves_into_an_aux_panel_and_back() {
+    use crate::app::AuxTab;
+    use winc_config::OutlinePosition;
+    let (mut app, dir) = outline_app("outline-aux", false);
+    // 下方面板里有一个终端（不启动辅助进程）。
+    app.config.terminal_enabled = Some(true);
+    app.terminal.primary.open = true;
+    let size = app.terminal_size();
+    app.terminal
+        .tabs
+        .push(crate::app::terminal::TermTab::new(1, size));
+    app.set_outline_position(OutlinePosition::Right);
+    paint(&mut app);
+    assert!(app.outline_tab_shown() && app.layout.outline.x > app.layout.editor.right());
+    let primary = crate::app::terminal::Dock::Primary;
+    assert!(app.terminal.dock_has_tabs(primary) && app.terminal.dock_visible(primary));
+
+    app.move_aux_tab(AuxTab::Outline, false);
+    paint(&mut app);
+    assert_eq!(app.config.outline_position, Some(OutlinePosition::Bottom));
+    assert!(app.outline_tab_shown() && app.layout.outline.y > app.layout.editor.bottom());
+
+    app.close_aux_tab(AuxTab::Outline);
+    paint(&mut app);
+    assert_eq!(app.config.outline_position, Some(OutlinePosition::Sidebar));
+    assert!(!app.outline_docked());
+    app.run_action(Action::ShowOutline);
+    paint(&mut app);
+    let outline = app.layout.outline;
+    assert!(app.outline_shown() && app.layout.sidebar.contains(outline.x, outline.y));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 按住文件树下方大纲的标题行拖到编辑区右边，大纲成为右侧辅助栏的标签；再把标签拖回侧栏，
+/// 回到文件树下方。只是点一下标题行时照旧展开或收起。
+#[test]
+fn the_outline_drags_between_the_sidebar_and_an_aux_panel() {
+    use crate::app::AuxTab;
+    use crate::app::terminal::HeaderHit;
+    use winc_config::OutlinePosition;
+    let (mut app, dir) = outline_app("outline-drag", false);
+    let drag = |app: &mut App, from: (f32, f32), to: (f32, f32)| {
+        app.on_mouse_move(from.0, from.1);
+        app.on_mouse_down(MouseButton::Left);
+        app.on_mouse_move(to.0, to.1);
+        paint(app);
+        app.on_mouse_up(MouseButton::Left);
+        paint(app);
+    };
+    let header = app.outline_header();
+    let at = (header.x + 40.0, header.y + header.h / 2.0);
+    let open = app.panels.outline.open;
+    click(&mut app, at);
+    assert_eq!(app.panels.outline.open, !open);
+    paint(&mut app);
+    let header = app.outline_header();
+    let at = (header.x + 40.0, header.y + header.h / 2.0);
+
+    let editor = app.layout.editor;
+    drag(&mut app, at, (editor.right() - 20.0, editor.y + 100.0));
+    assert_eq!(app.config.outline_position, Some(OutlinePosition::Right));
+    assert!(app.outline_tab_shown());
+
+    let tab = app
+        .hits
+        .terminal
+        .iter()
+        .find(|(_, h)| *h == HeaderHit::AuxTab(AuxTab::Outline));
+    let rect = tab.unwrap().0;
+    let tree = app.layout.tree;
+    drag(
+        &mut app,
+        (rect.x + 10.0, rect.y + rect.h / 2.0),
+        (tree.x + 40.0, tree.y + 40.0),
+    );
+    assert_eq!(app.config.outline_position, Some(OutlinePosition::Sidebar));
+    assert!(!app.outline_docked());
+    let _ = std::fs::remove_dir_all(&dir);
 }

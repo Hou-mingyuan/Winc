@@ -1,4 +1,4 @@
-//! 命令的英文名：在命令面板中输入英文也能搜到命令。
+//! 命令的英文名与搜索别名：输入英文名或常用别名也能搜到命令。
 
 use super::*;
 
@@ -12,6 +12,7 @@ impl Action {
             GoToSymbol => "Go to Symbol in Editor",
             GoToLine => "Go to Line",
             GoToDefinition => "Go to Definition",
+            GoToImplementation => "Go to Implementation",
             OpenLink => "Open Link",
             FindReferences => "Find All References",
             GoBack => "Go Back",
@@ -25,6 +26,7 @@ impl Action {
             RecordKeys => "Record Keys",
             NewFile => "New File",
             NewWindow => "New Window",
+            ReloadFromDisk => "Reload All from Disk",
             OpenFile => "Open",
             OpenFolder => "Open Folder",
             AddFolder => "Add Folder to Project",
@@ -32,9 +34,14 @@ impl Action {
             OpenProject => "Open Project…",
             RemoteConnect => "Remote: Connect to SSH Host…",
             RemoteDisconnect => "Remote: Disconnect",
+            RemoteForwardPort => "Remote: Forward a Port…",
             OpenRecent => "Open Recent",
+            ClearRecent => "Clear Recent",
+            OpenRecentFile => "Open Recent File",
             Save => "Save",
+            SaveWithoutFormatting => "Save Without Formatting",
             SaveAs => "Save As",
+            SaveAll => "Save All",
             CloseTab => "Close Editor",
             CloseOtherTabs => "Close Other Editors",
             CloseAllTabs => "Close All Editors",
@@ -56,9 +63,11 @@ impl Action {
             SplitDown => "Split Editor Down",
             MoveToSplitRight => "Move Editor into Right Split",
             MoveToSplitDown => "Move Editor into Split Below",
+            MoveToNewWindow => "Move Editor into New Window",
             Unsplit => "Join All Splits",
             NextPane => "Focus Next Split",
             PreviousPane => "Focus Previous Split",
+            ToggleExpandedPane => "Toggle Expanded Split",
             CloseFolder => "Close Folder",
             CloseWindow => "Close Window",
             CopyPath => "Copy Path",
@@ -73,6 +82,7 @@ impl Action {
             RevealActiveFile => "Reveal Active File",
             RevealActiveInTree => "Reveal Active File in File Tree",
             OpenInTerminal => "Open in External Terminal",
+            Restart => "Restart",
             Quit => "Quit",
             Undo => "Undo",
             Redo => "Redo",
@@ -81,6 +91,7 @@ impl Action {
             Paste => "Paste",
             SelectAll => "Select All",
             ToggleComment => "Toggle Line Comment",
+            ToggleBlockComment => "Toggle Block Comment",
             MarkdownBold => "Markdown: Toggle Bold",
             MarkdownItalic => "Markdown: Toggle Italic",
             MarkdownCode => "Markdown: Toggle Inline Code",
@@ -96,12 +107,14 @@ impl Action {
             MarkdownQuote => "Markdown: Toggle Quote",
             MarkdownOrderedList => "Markdown: Toggle Ordered List",
             MarkdownBulletList => "Markdown: Toggle Bulleted List",
+            MarkdownToggleTask => "Markdown: Toggle Task Checkbox",
             MarkdownCodeBlock => "Markdown: Code Block",
             MarkdownMathBlock => "Markdown: Math Block",
             MarkdownTable => "Markdown: Insert Table",
             MarkdownLink => "Markdown: Insert Link",
             MarkdownImage => "Markdown: Insert Image",
             MarkdownFocusMode => "Markdown: Toggle Focus Mode",
+            LatexFocusMode => "LaTeX: Toggle Focus Mode",
             MarkdownTypewriterMode => "Markdown: Toggle Typewriter Mode",
             MarkdownPastePlain => "Markdown: Paste as Plain Text",
             DeleteLine => "Delete Line",
@@ -114,12 +127,18 @@ impl Action {
             CursorEnd => "Cursor End",
             CursorLineStart => "Cursor Line Start",
             CursorLineEnd => "Cursor Line End",
+            CursorParagraphUp => "Cursor Paragraph Up",
+            CursorParagraphDown => "Cursor Paragraph Down",
+            SelectParagraphUp => "Select Paragraph Up",
+            SelectParagraphDown => "Select Paragraph Down",
             DeleteLeft => "Delete Left",
             DeleteRight => "Delete Right",
             DeleteAllRight => "Delete All Right",
             CutToLineEnd => "Cut to Line End",
             TransposeLetters => "Transpose Letters",
             InsertLineBreak => "Insert Line Break",
+            InsertLineBelow => "Insert Line Below",
+            InsertLineAbove => "Insert Line Above",
             ScrollToCenter => "Scroll to Center",
             IndentLines => "Indent Line",
             OutdentLines => "Outdent Line",
@@ -221,6 +240,7 @@ impl Action {
             ZoomOut => "Zoom Out",
             ResetZoom => "Reset Zoom",
             ToggleFullScreen => "Toggle Full Screen",
+            ToggleAlwaysOnTop => "Toggle Always on Top",
             ThemeAuto => "Theme: Auto",
             ThemeLight => "Theme: Light",
             ThemeDark => "Theme: Dark",
@@ -291,6 +311,7 @@ impl Action {
             EnableTerminal => "Terminal: Enable Built-in Terminal",
             RunConfiguration => "Run Configuration",
             RunCurrentFile => "Run Current File",
+            SelectPythonInterpreter => "Select Python Interpreter",
             StopConfiguration => "Stop Configuration",
             EditRunConfigurations => "Edit Run Configurations",
             SendHttpRequest => "Rest Client: Send Request",
@@ -339,6 +360,17 @@ impl Action {
             ShowPreviewOnly => "Show Preview Only",
             ToggleReadOnly => "Toggle Read-Only",
             ToggleReadOnlyAll => "Toggle Read-Only for All Files",
+        }
+    }
+
+    /// 返回命令在名称之外的搜索别名，中英文都列出，与界面语言无关。
+    ///
+    /// 别名只用于「快捷键」页和设置页的搜索，不显示。用于收录命令的常见叫法，例如「显示所有
+    /// 命令」通常称为 Command Palette。
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Action::ShowCommands => &["Command Palette", "命令面板"],
+            _ => &[],
         }
     }
 }

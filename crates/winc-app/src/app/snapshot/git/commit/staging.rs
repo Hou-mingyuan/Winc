@@ -172,7 +172,7 @@ fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
             .iter()
             .any(|e| e.path == new && e.untracked())
     );
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(1)));
+    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
     assert_eq!(app.commit_rows()[..], [changes.clone(), file(0), file(1)]);
 
     // 键盘：选中文件后按空格暂存。只提交暂存区里的内容，未跟踪的文件仍未跟踪。
@@ -189,9 +189,11 @@ fn the_staging_view_groups_staged_changes_and_has_plus_and_minus() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 没有暂存任何内容时提交全部更改（含未跟踪的文件）：先询问，确认后暂存再提交；勾选「不再
+/// 询问」后直接提交。「提交并推送」的确认框一并说明，不再询问第二次。
 #[test]
-fn untracked_files_stay_out_of_the_commit_until_staged() {
-    let Some((mut app, root)) = git_app("git-commit-untracked-staging", false) else {
+fn nothing_staged_stages_everything_and_commits_after_asking() {
+    let Some((mut app, root)) = git_app("git-commit-stage-all", false) else {
         return;
     };
     app.git.commit.set_staging(true);
@@ -199,15 +201,12 @@ fn untracked_files_stay_out_of_the_commit_until_staged() {
     paint(&mut app);
     let (main, new) = (root.join("src/main.rs"), root.join("src/new.rs"));
     let status = app.git.status.clone().unwrap();
-
-    // 未跟踪的文件列在「更改」中；没有暂存任何内容时「提交全部」仍不含未跟踪的文件。
-    assert_eq!(file_state(&app, &new), None);
     assert_eq!(
         app.git.commit.group_state(&status, CommitGroup::Changes),
         None
     );
     assert_eq!(app.commit_files(), [main.clone(), new.clone()]);
-    assert_eq!(app.commit_scope(), Some(CommitScope::All(1)));
+    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
 
     // 收起和展开「更改」不改变暂存状态；收起时不在这组的文件之间切换。
     app.press_commit(CommitTarget::Group(CommitGroup::Changes));
@@ -223,23 +222,58 @@ fn untracked_files_stay_out_of_the_commit_until_staged() {
     assert!(status.entries.iter().all(|e| !e.untracked()));
     assert_eq!(app.commit_scope(), Some(CommitScope::Staged(1)));
     app.stage_paths(std::slice::from_ref(&new), false);
-    assert_eq!(file_state(&app, &new), None);
 
-    // 没有暂存时提交只包含已跟踪的改动，未跟踪的文件仍未跟踪。
-    app.git.commit.message.set_text("只提交改动");
+    // 取消询问：暂存区和仓库都不变。
+    app.git.commit.message.set_text("全部提交");
     app.git_commit();
-    let status = app.git.status.clone().unwrap();
-    assert_eq!(status.entries.len(), 1);
-    assert_eq!(status.entries[0].path, new);
-    assert!(status.entries[0].untracked());
+    let alert = app.overlays.alert.as_ref().unwrap();
+    assert_eq!(alert.message, "要暂存全部更改并提交吗？");
+    assert!(alert.detail.contains("未跟踪"), "{}", alert.detail);
+    press_alert(&mut app, 1);
+    assert_eq!(app.commit_scope(), Some(CommitScope::All(2)));
 
-    // 只剩未跟踪的文件时没有可以提交的内容；暂存以后随提交加入仓库。
-    assert_eq!(app.commit_scope(), None);
-    app.git.commit.message.set_text("加入新文件");
-    assert!(app.commit_blocker(&status).is_some());
-    app.press_commit(CommitTarget::GroupStage(CommitGroup::Changes));
+    // 确认：改动和未跟踪的文件一起提交。
     app.git_commit();
+    press_alert(&mut app, 0);
     assert!(app.git.status.as_ref().unwrap().entries.is_empty());
+    assert_eq!(app.commit_scope(), None);
+
+    // 「提交并推送」只弹一个确认框。
+    std::fs::write(&main, "fn main() { let pushed = 1; }\n").unwrap();
+    app.git_refresh();
+    app.git.commit.message.set_text("提交并推送");
+    app.confirm_commit_and_push();
+    let detail = &app.overlays.alert.as_ref().unwrap().detail;
+    assert!(detail.contains("暂存全部"), "{detail}");
+    press_alert(&mut app, 0);
+    assert!(app.overlays.alert.is_none());
+    assert!(head_main(&root).contains("let pushed = 1;"));
+
+    // 勾选「不再询问」后写入配置，之后直接提交。
+    std::fs::write(&main, "fn main() { let asked = 1; }\n").unwrap();
+    app.git_refresh();
+    app.git.commit.message.set_text("最后一次询问");
+    app.git_commit();
+    paint(&mut app);
+    let alert = app.overlays.alert.as_ref().unwrap();
+    let never = alert.parts.checkbox.unwrap();
+    click(&mut app, (never.x + 4.0, never.y + 4.0));
+    press_alert(&mut app, 0);
+    assert_eq!(app.config.git_confirm_commit_all, Some(false));
+    std::fs::write(&main, "fn main() { let direct = 1; }\n").unwrap();
+    app.git_refresh();
+    app.git.commit.message.set_text("直接提交");
+    app.git_commit();
+    assert!(app.overlays.alert.is_none());
+    assert!(head_main(&root).contains("let direct = 1;"));
+
+    // 没有任何更改时提示先暂存（暂存区视图没有勾选框）。
+    app.git.commit.message.set_text("没有改动");
+    let status = app.git.status.clone().unwrap();
+    let hint = Some("请先暂存要提交的文件");
+    assert_eq!(app.commit_blocker(&status).as_deref(), hint);
+    app.git_commit();
+    assert_eq!(app.status.message.as_deref(), hint);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -527,46 +561,6 @@ fn files_staged_in_the_terminal_show_as_checked_and_commit_the_index() {
     let entry = status.entries.iter().find(|e| e.path == main).unwrap();
     assert_eq!(app.git.commit.file_state(entry), None);
     let _ = std::fs::remove_dir_all(&root);
-}
-
-/// 截图：暂存区视图（`commit-staging-*`），有已暂存、只暂存了一部分、未暂存和未跟踪的文件，鼠标
-/// 停在「更改」中的一行上，行尾是「回滚」「暂存」。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_staging_view() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let dir = search_folder(&format!("commit-staging-{theme}"));
-        if !long_repo(&dir) {
-            return;
-        }
-        std::fs::write(dir.join("src/config.rs"), "pub struct Config;\n").unwrap();
-        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
-        std::fs::write(dir.join("notes.md"), "# notes\n").unwrap();
-        git_in(&dir, &["add", "src/config.rs", "src/main.rs"]);
-        let main = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
-        let later = main.replace("let value_30 = 30;", "let value_30 = 3000;");
-        std::fs::write(dir.join("src/main.rs"), later).unwrap();
-        let mut app = app_with(&dir, dark);
-        app.git.commit.set_staging(true);
-        app.settings_toggle(Setting::GitModule);
-        app.run_action(Action::ShowCommit);
-        app.edit_field(|f| f.insert("调整配置"));
-        paint(&mut app);
-        let rows = app.commit_rows();
-        let changes = rows
-            .iter()
-            .position(|r| *r == CommitRow::Group(CommitGroup::Changes));
-        let index = match rows.get(changes.unwrap() + 1) {
-            Some(CommitRow::File { index, .. }) => *index,
-            _ => return,
-        };
-        let listed = |(_, t): &&(Rect, CommitTarget)| *t == CommitTarget::File(index);
-        let row = app.hits.commit.iter().rfind(listed).unwrap().0;
-        app.on_mouse_move(row.x + 60.0, row.y + 4.0);
-        shoot(&mut app, &format!("commit-staging-{theme}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// 「暂存全部更改」在暂存区视图中包含未跟踪的文件，勾选式下不包含。

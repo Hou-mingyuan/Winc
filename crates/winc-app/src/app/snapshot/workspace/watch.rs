@@ -23,12 +23,33 @@ fn changes(dir: &Path, paths: &[&str]) -> Changes {
         paths: paths.iter().map(|p| dir.join(p)).collect(),
         rescan: false,
         git: false,
+        repository: false,
     }
 }
 
 fn tree_names(app: &App) -> Vec<String> {
     let ws = app.editor.workspace.as_ref().unwrap();
     ws.rows().iter().map(|e| e.name.clone()).collect()
+}
+
+/// 「从磁盘重新加载」补上监视没有报告的变化：新建的文件出现在文件树中，外部改过的文档重新读取。
+#[test]
+fn reloading_from_disk_picks_up_changes_the_watcher_missed() {
+    let dir = sample_folder("watch-reload");
+    let dir = winc_config::files::canonicalize(&dir).unwrap();
+    let mut app = app_with(&dir, false);
+    app.open_path(&dir.join("short.rs"));
+    std::fs::write(dir.join("missed.rs"), "fn missed() {}\n").unwrap();
+    std::fs::write(dir.join("short.rs"), "fn changed() {}\n").unwrap();
+    touch_later(&dir.join("short.rs"));
+
+    app.run_action(Action::ReloadFromDisk);
+    assert!(tree_names(&app).contains(&"missed.rs".to_owned()));
+    let short = &app.editor.documents[app.editor.active.unwrap()];
+    assert_eq!(
+        short.text().rope().unwrap().to_string(),
+        "fn changed() {}\n"
+    );
 }
 
 #[test]
@@ -156,6 +177,7 @@ fn search_results_follow_only_the_files_that_changed() {
         paths: Vec::new(),
         rescan: true,
         git: false,
+        repository: false,
     });
     finish_search(&mut app);
     assert!(files(&app).contains(&"new.rs".to_owned()));
@@ -518,12 +540,13 @@ fn plain_folder_app(name: &str) -> (App, PathBuf) {
     (app, root)
 }
 
-/// 只报告某个 `.git` 本身或其中的状态文件变化的一批通知。
+/// 只报告某个 `.git` 本身出现或消失的一批通知。
 fn git_changed() -> Changes {
     Changes {
         paths: Vec::new(),
         rescan: false,
         git: true,
+        repository: true,
     }
 }
 
@@ -626,4 +649,32 @@ fn focus_rechecks_git_with_a_live_local_watcher() {
     assert!(app.git_status_tick(std::time::Instant::now()).is_none());
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 输入名字期间外部删除条目：输入行随目标目录移动，目标没了时关闭，绘制不越界（#1345）。
+#[test]
+fn the_name_input_follows_its_target_through_outside_deletions() {
+    // 只有两个空目录：删掉第一个后行数少于输入行原来的行号。
+    let dir = sample_folder("watch-name-input").join("two");
+    for name in ["_a", "_b"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    let dir = winc_config::files::canonicalize(&dir).unwrap();
+    let mut app = app_with(&dir, false);
+    let ws = app.editor.workspace.as_mut().unwrap();
+    let target = ws.row_of(&dir.join("_b")).unwrap();
+    ws.select(Some(target));
+    app.start_new_entry(false);
+    paint(&mut app);
+
+    std::fs::remove_dir_all(dir.join("_a")).unwrap();
+    app.apply_changes(changes(&dir, &["_a"]));
+    paint(&mut app);
+    assert!(app.panels.name_input.is_some());
+
+    std::fs::remove_dir_all(dir.join("_b")).unwrap();
+    app.apply_changes(changes(&dir, &["_b"]));
+    paint(&mut app);
+    assert!(app.panels.name_input.is_none());
+    assert_eq!(app.focus, Focus::Tree);
 }

@@ -2,11 +2,23 @@
 
 use super::*;
 
+/// 打开 `path` 的目标；`line`、`col` 从 0 起，同消息中的写法。
 fn target(path: &str, line: Option<usize>, col: Option<usize>) -> Target {
     Target {
         path: PathBuf::from(path),
-        line,
-        col,
+        pos: line.map(|line| TargetPos::point(line as i64 + 1, col.map(|col| col + 1))),
+    }
+}
+
+/// 位置带范围的目标：第 10 行第 5 列至第 20 行。
+fn ranged(path: &str) -> Target {
+    Target {
+        path: PathBuf::from(path),
+        pos: Some(TargetPos {
+            line: 10,
+            col: Some(5),
+            end: Some((20, None)),
+        }),
     }
 }
 
@@ -19,8 +31,8 @@ fn messages_round_trip() {
     ];
     let launch = |targets: &[Target], token: Option<&str>| Launch {
         targets: targets.to_vec(),
-        diffs: Vec::new(),
         token: token.map(str::to_owned),
+        ..Launch::default()
     };
     let round_trip = |launch: Launch| assert_eq!(decode(&encode(&launch)), Some(launch));
     round_trip(launch(&targets, None));
@@ -61,6 +73,57 @@ fn messages_round_trip() {
     assert_eq!(decode(b"winc-open 3\n"), None);
     assert_eq!(decode(b"winc-open 3\n\nmove\0/p\0"), None);
     assert_eq!(decode(b"winc-open 3\n\ndiff\0/p\0"), None);
+    // 要合并的文件与要比较的文件一样用第 3 版消息，四个路径都还原。
+    let merged = Launch {
+        merges: vec![Merge {
+            ours: PathBuf::from("/p/l.rs"),
+            theirs: PathBuf::from("/p/r.rs"),
+            base: PathBuf::from("/p/b.rs"),
+            result: PathBuf::from("/p/结果.rs"),
+        }],
+        ..launch(&targets, None)
+    };
+    assert!(encode(&merged).starts_with(HELLO_DIFF.as_bytes()));
+    round_trip(merged);
+    assert_eq!(decode(b"winc-open 3\n\nmerge\0/a\0/b\0/c\0"), None);
+    // 位置带范围时发第 4 版消息，范围完整还原。
+    let ranged = launch(
+        &[ranged("/p/a.rs"), target("/p/b.rs", None, None)],
+        Some(token),
+    );
+    assert!(encode(&ranged).starts_with(HELLO_POS.as_bytes()));
+    round_trip(ranged);
+    // 要求等待时发第 5 版消息。
+    let waiting = Launch {
+        wait: true,
+        ..launch(&targets, None)
+    };
+    assert!(encode(&waiting).starts_with(HELLO_WAIT.as_bytes()));
+    round_trip(waiting);
+    for bad in ["10", "0:::", "1:0::", "1:::3"] {
+        let message = format!("winc-open 4\n\nopen\0/p\0{bad}\0");
+        assert_eq!(decode(message.as_bytes()), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn add_requests_keep_directory_order_and_do_not_fall_back_to_open() {
+    let launch = Launch {
+        folders: ["/work/a b", "/work/中文"].map(PathBuf::from).into(),
+        token: Some("winc-token".into()),
+        ..Launch::default()
+    };
+    let message = encode(&launch);
+    assert!(message.starts_with(HELLO_DIFF.as_bytes()));
+    assert_eq!(decode(&message), Some(launch.clone()));
+    assert_eq!(decode(b"winc-open 3\n\nadd\0"), None);
+    let requests = std::cell::Cell::new(0);
+    assert!(!deliver(&launch, |sent| {
+        requests.set(requests.get() + 1);
+        assert_eq!(sent, message);
+        Ok(String::new())
+    }));
+    assert_eq!(requests.get(), 1);
 }
 
 #[test]
@@ -69,8 +132,8 @@ fn tokens_fall_back_to_the_first_version_for_older_wincs() {
     let targets = [target("/p", None, None)];
     let launch = |token: Option<&str>| Launch {
         targets: targets.to_vec(),
-        diffs: Vec::new(),
         token: token.map(str::to_owned),
+        ..Launch::default()
     };
     // 较早版本的 winc 不认识第 2 版消息，不答复就断开；改发第 1 版消息后收下。
     let older = |message: &[u8]| {
@@ -107,6 +170,17 @@ fn tokens_fall_back_to_the_first_version_for_older_wincs() {
     };
     assert!(!deliver(&compared, older));
     assert_eq!(sent.take().len(), 1);
+    // 不认识第 4 版的较早版本：去掉范围后按第 2 版、第 1 版依次重发，起点仍然送到。
+    let ranged = Launch {
+        targets: vec![ranged("/p/a.rs")],
+        ..launch(Some("t"))
+    };
+    assert!(deliver(&ranged, older));
+    let messages = sent.take();
+    assert_eq!(messages.len(), 3);
+    assert!(messages[0].starts_with(HELLO_POS.as_bytes()));
+    let start = target("/p/a.rs", Some(9), Some(4));
+    assert_eq!(decode(&messages[2]).unwrap().targets, [start]);
 }
 
 #[cfg(unix)]
@@ -160,11 +234,14 @@ fn paths_keep_symlinks_when_handed_over() {
 fn only_one_winc_waits_for_launches_and_gets_them() {
     let lock = AppLock::acquire().expect("拿到整个应用的锁");
     assert!(AppLock::acquire().is_none(), "同时只有一个 winc 拿得到");
+    // 锁被持有时把目标交给持有者，对方拒绝时自己打开。
+    assert!(matches!(claim(|| Handoff::Accepted), Claim::Forwarded));
+    assert!(matches!(claim(|| Handoff::Refused), Claim::Own(None)));
 
     let (tx, rx) = std::sync::mpsc::channel();
     let listener = Listener::bind_app(move |launch, answer| {
         if answer.send(true).is_ok() {
-            let _ = tx.send(launch);
+            let _ = tx.send((launch, answer));
         }
     })
     .unwrap();
@@ -183,15 +260,33 @@ fn only_one_winc_waits_for_launches_and_gets_them() {
             targets,
             diffs,
             token: token.map(str::to_owned),
+            ..Launch::default()
         };
-        assert!(forward_to_app(&launch));
-        let got = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(forward_to_app(&launch), Handoff::Accepted);
+        let (got, _) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         assert_eq!(got, launch);
     }
 
+    // 要求等待时，对方丢弃答复通道之前一直等着。
+    let waiting = Launch {
+        wait: true,
+        ..Launch::with_targets(vec![target("/p/q", None, None)])
+    };
+    let caller = std::thread::spawn({
+        let waiting = waiting.clone();
+        move || forward_to_app(&waiting)
+    });
+    let (got, answer) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(got, waiting);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!caller.is_finished());
+    drop(answer);
+    assert_eq!(caller.join().unwrap(), Handoff::Accepted);
+
     drop(listener);
-    assert!(
-        !forward_to_app(&Launch::default()),
+    assert_ne!(
+        forward_to_app(&Launch::default()),
+        Handoff::Accepted,
         "不再等了：新进程自己开"
     );
     drop(lock);
@@ -235,7 +330,7 @@ fn oversized_messages_are_dropped() {
         targets: targets.clone(),
         ..Launch::default()
     };
-    assert!(imp::forward_to(&path, &launch));
+    assert_eq!(imp::forward_to(&path, &launch), Handoff::Accepted);
     let got = rx.recv_timeout(std::time::Duration::from_secs(2));
     assert_eq!(got, Ok(targets));
     drop(listener);

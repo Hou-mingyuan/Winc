@@ -1,7 +1,8 @@
 //! 右键菜单与关闭标签的测试：文件树和标签栏菜单的目标与菜单项、重命名同步已打开文档、
-//! 删除后标签的取舍、有未保存修改时的保存提示。
+//! 删除后标签的取舍、有未保存修改时的保存提示，以及「全部保存」。
 
 use super::*;
+use crate::keymap::Action;
 
 #[test]
 fn closing_unsaved_tabs_asks_save_discard_or_cancel() {
@@ -89,6 +90,38 @@ fn closing_unsaved_tabs_asks_save_discard_or_cancel() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 「全部保存」先保存有路径的文档，再为未命名的弹出「另存为」；在面板上取消时停下。
+#[test]
+fn save_all_saves_named_files_before_asking_where_to_save_untitled_ones() {
+    let dir = search_folder("save-all");
+    let mut app = app_with(&dir, false);
+    let root = app.editor.workspace.as_ref().unwrap().root.clone();
+    app.new_file();
+    app.run(Command::Insert("draft".into()));
+    let draft = app.editor.active().unwrap().id;
+    let named = [root.join("a.txt"), root.join("src/main.rs")];
+    for path in &named {
+        app.open_path(path);
+        app.run(Command::Insert("// x\n".into()));
+    }
+
+    app.run_action(Action::SaveAll);
+    for path in &named {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.starts_with("// x"), "{}", path.display());
+    }
+    assert!(app.closing.continuation.is_some());
+    app.on_picked(Pick::SaveAs(draft), None);
+    assert!(app.editor.document(draft).unwrap().is_dirty());
+
+    app.run_action(Action::SaveAll);
+    let path = root.join("draft.txt");
+    app.on_picked(Pick::SaveAs(draft), Some(path.clone()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+    assert!(app.editor.documents.iter().all(|doc| !doc.is_dirty()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn tree_context_menu_targets_the_clicked_row() {
     let dir = search_folder("ctx-tree");
@@ -170,8 +203,8 @@ fn rename_in_the_tree_moves_open_documents() {
     let at = tree_row_center(&app, main);
     right_click(&mut app, at);
     app.run_menu_command(MenuCommand::Rename);
+    assert_eq!(app.name_input_row().map(|(index, _)| index), Some(main));
     let entry = app.panels.name_input.as_ref().unwrap();
-    assert_eq!(entry.index, main);
     assert_eq!(entry.field.selected_text(), "main");
     assert_eq!(app.focus, Focus::Prompt);
     assert_eq!(
@@ -277,6 +310,120 @@ fn delete_from_the_tree_closes_clean_tabs_and_keeps_dirty_ones() {
     assert!(root.is_dir());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn background_diff_tab_menu_uses_its_own_file() {
+    let dir = search_folder("ctx-diff-copy-path");
+    let mut app = app_with(&dir, false);
+    let target = dir.join("src/main.rs");
+    app.compare_files(&dir.join("short.rs"), &target);
+    paint(&mut app);
+    let diff = app.editor.active().unwrap().id;
+    app.open_path(&dir.join("Cargo.toml"));
+    let active = app.editor.active().unwrap().id;
+    assert_ne!(active, diff);
+
+    app.open_context_menu(MenuTarget::Tab(diff), (20.0, 20.0));
+    let commands = menu_commands(&app);
+    for cmd in [
+        MenuCommand::CopyPath,
+        MenuCommand::CopyRelativePath,
+        MenuCommand::CopyFileName,
+        MenuCommand::Reveal,
+    ] {
+        assert!(commands.contains(&(cmd, true)), "{cmd:?}");
+    }
+    for cmd in [MenuCommand::OpenWithDefaultApp, MenuCommand::RevealInTree] {
+        assert!(commands.contains(&(cmd, false)), "{cmd:?}");
+    }
+    for cmd in [MenuCommand::Save, MenuCommand::SaveAs] {
+        assert!(commands.contains(&(cmd, false)), "{cmd:?}");
+    }
+    app.run_menu_command(MenuCommand::CopyPath);
+    assert_eq!(
+        app.clipboard.copied.as_deref().map(Path::new),
+        Some(target.as_path())
+    );
+    app.open_context_menu(MenuTarget::Tab(diff), (20.0, 20.0));
+    app.run_menu_command(MenuCommand::CopyRelativePath);
+    assert_eq!(
+        app.clipboard.copied.as_deref().map(Path::new),
+        Some(Path::new("src/main.rs"))
+    );
+
+    // 文件被删除后仍能复制比较目标的名称，文件管理器无法再定位它。
+    std::fs::remove_file(&target).unwrap();
+    app.open_context_menu(MenuTarget::Tab(diff), (20.0, 20.0));
+    let commands = menu_commands(&app);
+    assert!(commands.contains(&(MenuCommand::CopyFileName, true)));
+    assert!(commands.contains(&(MenuCommand::Reveal, false)));
+    app.run_menu_command(MenuCommand::CopyFileName);
+    assert_eq!(app.clipboard.copied.as_deref(), Some("main.rs"));
+    assert_eq!(app.editor.active().unwrap().id, active);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 标签菜单的「保存」写右键点击的标签，不切换活动标签；点在多选的标签上时保存选中的各个。
+#[test]
+fn the_tab_menu_saves_the_clicked_tab_or_the_selection() {
+    let dir = search_folder("ctx-tab-save");
+    let mut app = app_with(&dir.join("src/main.rs"), false);
+    let target = app.editor.active().unwrap().id;
+    app.open_path(&dir.join("Cargo.toml"));
+    let active = app.editor.active().unwrap().id;
+    let edit_both = |app: &mut App| {
+        for id in [target, active] {
+            app.activate_tab(app.editor.index_of(id).unwrap());
+            app.run(Command::Insert("// edit\n".into()));
+        }
+    };
+    let dirty = |app: &App| [target, active].map(|id| app.editor.document(id).unwrap().is_dirty());
+    let save = |app: &mut App| {
+        app.open_context_menu(MenuTarget::Tab(target), (20.0, 20.0));
+        shoot_if_asked(app, "tab-context-save");
+        app.run_menu_command(MenuCommand::Save);
+    };
+
+    edit_both(&mut app);
+    save(&mut app);
+    assert_eq!(dirty(&app), [false, true]);
+    assert_eq!(app.editor.active().unwrap().id, active);
+
+    edit_both(&mut app);
+    app.tabs.marked = vec![target, active];
+    save(&mut app);
+    assert_eq!(dirty(&app), [false, false]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn git_file_menus_reveal_only_existing_ssh_mount_entries() {
+    let dir = sample_folder("git-menus-mounted-files");
+    let mut app = app_with(&dir, false);
+    let host = winc_backend::Target::new("build").unwrap();
+    let path = winc_backend::virtual_path(&host, b"/repo/short.rs");
+    app.config
+        .remote_local_folders
+        .insert("build:/repo".into(), dir.to_string_lossy().into_owned());
+
+    for exists in [true, false] {
+        if !exists {
+            std::fs::remove_file(dir.join("short.rs")).unwrap();
+        }
+        for target in [
+            MenuTarget::CommitFile(path.clone()),
+            MenuTarget::LogFile(0, path.clone()),
+        ] {
+            app.open_context_menu(target, (20.0, 20.0));
+            let commands = menu_commands(&app);
+            assert!(commands.contains(&(MenuCommand::Reveal, exists)));
+            assert!(commands.contains(&(MenuCommand::GitOpenFile, true)));
+            assert!(commands.contains(&(MenuCommand::CopyFileName, true)));
+            app.dismiss_popup();
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -454,21 +601,42 @@ fn menus_and_alerts_drawn_in_the_window_cover_what_is_below() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：键入「ru」筛选语言菜单（`popup-filter-light`）。
+/// 提示框的按钮一行比卡片的常规宽度宽一点时，卡片加宽到放下这一行，按钮仍排成一行；再宽就纵向
+/// 排列，按钮占满内容区的宽度，默认按钮在最上面，都不超出卡片。
 #[test]
-#[ignore = "截图，手动运行"]
-fn shoot_popup_filter() {
-    use crate::app::status::status_bar::StatusItem;
-    use winit::keyboard::Key;
-    let dir = sample_folder("popup-filter-shot");
-    let mut app = app_with(&dir.join("a.txt"), false);
+fn alert_widens_for_a_slightly_wide_button_row_and_stacks_beyond() {
+    use crate::app::AlertButton;
+    use winit::keyboard::{Key, NamedKey};
+
+    let dir = sample_folder("alert-buttons");
+    let mut app = app_with(&dir.join("short.rs"), false);
     paint(&mut app);
-    app.open_status_menu(StatusItem::Language);
-    paint(&mut app);
-    for c in ["r", "u"] {
-        app.popup_logical_key(&Key::Character(c.into()));
-    }
-    shoot(&mut app, "popup-filter-light");
+    let window = app.layout.window;
+    let centre = window.x + window.w / 2.0;
+    let mut show = |titles: &[&str]| {
+        let buttons = titles.iter().map(|title| AlertButton::new(title)).collect();
+        assert!(app.show_alert("在哪里打开？", "", buttons, None, |_, _| None));
+        paint(&mut app);
+        let rects = app.overlays.alert.as_ref().unwrap().parts.buttons.clone();
+        assert!(app.alert_key(&Key::Named(NamedKey::Enter), false));
+        rects
+    };
+
+    let row = show(&["This Window", "New Window", "Add to This Project", "Cancel"]);
+    let (left, right) = (row[3].x, row[0].right());
+    assert!(row.iter().all(|r| r.y == row[0].y));
+    // 按钮都在卡片里：左右对称地看，最左边的按钮没有越过卡片的左边。
+    assert!(left >= 2.0 * centre - right);
+
+    let stack = show(&[
+        "在当前窗口中打开此目录并保留标签",
+        "在新窗口中打开此目录并关闭当前窗口",
+        "添加到当前工作区并同步设置",
+        "取消",
+    ]);
+    assert!(stack.windows(2).all(|w| w[0].bottom() < w[1].y));
+    assert!(stack.iter().all(|r| (r.x, r.w) == (stack[0].x, stack[0].w)));
+    assert!(stack[0].w <= crate::theme::DIALOG_W);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -497,87 +665,6 @@ fn the_language_picker_filters_by_name_and_extension() {
     first(&mut app, "rust");
     assert_eq!(app.language_matched(0), [0, 1, 2, 3]);
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：面板中的语言列表，键入「ru」筛选（`language-picker-light`）；状态栏的语言菜单
-/// （`language-menu-light`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_language_picker() {
-    let dir = sample_folder("language-picker-shot");
-    let mut app = app_with(&dir.join("short.rs"), false);
-    paint(&mut app);
-    app.run_action(crate::keymap::Action::ChangeLanguageMode);
-    paint(&mut app);
-    shoot(&mut app, "language-picker-open");
-    app.overlays.picker.input.set_text("ru");
-    app.picker_refresh();
-    shoot(&mut app, "language-picker-light");
-    app.close_picker();
-    app.open_status_menu(StatusItem::Language);
-    paint(&mut app);
-    shoot(&mut app, "language-menu-light");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 截图：窗口内绘制的右键菜单（文件树的一行上），鼠标停在第四项（`popup-menu-light`、
-/// `popup-menu-dark`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_popup_menu() {
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let dir = sample_folder(&format!("popup-menu-shot-{theme}"));
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        paint(&mut app);
-        let at = tree_row_center(&app, 1);
-        right_click(&mut app, at);
-        paint(&mut app);
-        let row = app.popup().unwrap().levels[0].row_rects[3];
-        app.on_mouse_move(row.x + 40.0, row.y + row.h / 2.0);
-        shoot(&mut app, &format!("popup-menu-{theme}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// 截图：窗口内绘制的提示框（关闭有未保存修改的标签时那样的三个按钮和「不再询问」）
-/// （`alert-light`、`alert-dark`），以及只有一句的关闭前确认（`alert-short-*`）。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_alert() {
-    use crate::app::{AlertButton, AlertKey};
-    for dark in [false, true] {
-        let theme = if dark { "dark" } else { "light" };
-        let dir = sample_folder(&format!("alert-shot-{theme}"));
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        let buttons = vec![
-            AlertButton::new("保存"),
-            AlertButton::cancel("取消"),
-            AlertButton {
-                key: Some(AlertKey::Command('d')),
-                ..AlertButton::destructive("不保存")
-            },
-        ];
-        app.show_alert(
-            "要保存对「short.rs」的修改吗？",
-            "如果不保存，你的修改将丢失。",
-            buttons,
-            Some(("不再询问", false)),
-            |_, _| None,
-        );
-        paint(&mut app);
-        let button = app.overlays.alert.as_ref().unwrap().parts.buttons[1];
-        app.on_mouse_move(button.x + 10.0, button.y + 10.0);
-        shoot(&mut app, &format!("alert-{theme}"));
-
-        // 只有一句的提示框按内容收窄。
-        let mut app = app_with(&dir.join("short.rs"), dark);
-        app.config.confirm_close = Some(true);
-        app.ask_quit();
-        paint(&mut app);
-        shoot(&mut app, &format!("alert-short-{theme}"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// 二进制文件「以文本打开」以后，编码菜单里「通过编码重新打开」的各项可用，选了 UTF-16 LE 就按它
@@ -653,4 +740,37 @@ fn the_encoding_menu_offers_unicode_escapes_for_properties() {
         (Encoding::Utf8, false, false)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 菜单栏的命令菜单（#996）：快捷键取当前键位；关掉的模块的命令不列出；选中一项与按下它的
+/// 快捷键一样执行命令。
+#[cfg(target_os = "macos")]
+#[test]
+fn the_menu_bar_lists_commands_with_their_keys() {
+    crate::keymap::install(crate::keymap::Preset::Idea, &Default::default());
+    let mut app = blank_app(false);
+    let titles =
+        |app: &App| -> Vec<String> { app.command_menus().into_iter().map(|m| m.title).collect() };
+    assert_eq!(titles(&app), ["文件", "编辑", "查找", "视图", "帮助"]);
+    let item = |app: &App, menu: usize, title: &str| {
+        let menus = app.command_menus();
+        let mut items = menus[menu].items.iter().flatten();
+        items
+            .find(|i| i.title == title)
+            .map(|i| (i.tag, i.key.clone()))
+    };
+    let save = Action::Save.title();
+    assert_eq!(
+        item(&app, 0, save).unwrap().1,
+        Some(("s".to_owned(), crate::macos::MOD_COMMAND))
+    );
+    // 「视图」中的终端和 Git 日志随模块的开关出现。
+    let (terminal, log) = (Action::ToggleTerminal.title(), Action::GitShowLog.title());
+    assert!(item(&app, 3, terminal).is_none() && item(&app, 3, log).is_none());
+    app.config.terminal_enabled = Some(true);
+    assert!(item(&app, 3, terminal).is_some());
+
+    let (tag, _) = item(&app, 3, Action::ShowCommands.title()).unwrap();
+    app.run_command_menu(tag);
+    assert!(app.overlays.picker.open);
 }

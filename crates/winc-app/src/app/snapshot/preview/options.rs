@@ -69,25 +69,6 @@ fn preview_shortcuts_switch_directly_and_use_the_split_width_guard() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 截图：可编辑预览的原文行号与钉住的标题列表；分栏右侧代码块的行号；正文铺满。
-#[test]
-#[ignore = "截图，手动运行"]
-fn shoot_preview_options() {
-    let (mut app, dir) = notes("md-options-shot", PreviewMode::Preview);
-    app.toggle_sidebar();
-    app.state.markdown_toc_pinned = true;
-    settle(&mut app);
-    shoot(&mut app, "md-options-live");
-    app.set_preview_mode(PreviewMode::Split);
-    settle(&mut app);
-    shoot(&mut app, "md-options-split");
-    app.set_preview_mode(PreviewMode::Preview);
-    app.set_text_width(winc_config::TextWidth::Full);
-    settle(&mut app);
-    shoot(&mut app, "md-options-full");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// 能否预览取决于文档当前的语言：未保存的新文件和扩展名不符的文件在状态栏中选择语言后可以预览；
 /// 预览中换成不可预览的语言时回到源代码。
 #[test]
@@ -316,5 +297,34 @@ fn files_opened_at_launch_use_the_remembered_mode() {
     assert_eq!(editor.documents[index].preview_mode(), PreviewMode::Preview);
     let index = editor.open(&dir.join("short.rs"));
     assert_eq!(editor.documents[index].preview_mode(), PreviewMode::Source);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 严格换行（#1228）：打开后可编辑的预览随即重新解析，段内的换行按空格连接（中文之间不加空格），
+/// ⇧ 回车写出硬换行；光标所在的段落仍按原文的行显示。
+#[test]
+fn strict_line_breaks_join_lines_in_the_preview() {
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let (mut app, dir) = live_doc("md-strict-breaks", "一行\n两行\n\nfirst\nsecond\n");
+    let shown = |app: &App| crate::app::preview::markdown::laid::full_text(app).unwrap();
+    assert!(shown(&app).contains("first\nsecond"));
+    app.config.markdown_strict_breaks = Some(true);
+    settle(&mut app);
+    let joined = shown(&app);
+    assert!(
+        joined.contains("一行两行") && joined.contains("first second"),
+        "{joined}"
+    );
+
+    put_caret(&mut app, "fir", true);
+    app.pointer.modifiers = ModifiersState::SHIFT;
+    assert!(app.markdown_key(&Key::Named(NamedKey::Enter), false));
+    app.pointer.modifiers = ModifiersState::empty();
+    settle(&mut app);
+    assert_eq!(with_caret(&app), "一行\n两行\n\nfir\\\n|st\nsecond\n");
+    // 光标所在的段落按原文的行显示，离开后按严格换行排版。
+    put_caret(&mut app, "一行", true);
+    assert!(shown(&app).contains("fir\nst second"), "{}", shown(&app));
     let _ = std::fs::remove_dir_all(&dir);
 }

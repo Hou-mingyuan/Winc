@@ -4,12 +4,14 @@
 //! 依赖本机 `git` 的测试在找不到 `git` 时跳过。
 
 use super::*;
-use fixtures::{init_repo, remove_repo, set_identity};
+use fixtures::{fixture_command, init_repo, remove_repo, set_identity};
 
 mod commit;
 mod discover;
 pub(super) mod fixtures;
 mod history;
+#[cfg(unix)]
+mod identity;
 mod locate;
 mod pathspec;
 mod pending;
@@ -344,7 +346,7 @@ fn runs_the_real_git() {
     // 提交暂存区的内容：只暂存 a.rs，未暂存的文件留在工作区。
     let a = root.join("src/a.rs");
     git.stage(&root, std::slice::from_ref(&a)).unwrap();
-    let oid = git.commit(&root, "second\n\n正文", false, false);
+    let oid = git.commit(&root, "second\n\n正文", false);
     assert!(oid.as_ref().is_ok_and(|o| o.len() >= 7), "{oid:?}");
     let status = git.status(&root, &cancel).unwrap();
     let left: Vec<_> = status.entries.iter().map(|e| e.path.clone()).collect();
@@ -354,16 +356,15 @@ fn runs_the_real_git() {
     // 提交未跟踪的文件：先加入暂存区再提交；修改上一次提交时只改提交说明。
     let b = root.join("b.rs");
     git.stage(&root, std::slice::from_ref(&b)).unwrap();
-    git.commit(&root, "third", false, false).unwrap();
-    git.commit(&root, "third, amended", false, true).unwrap();
+    git.commit(&root, "third", false).unwrap();
+    git.commit(&root, "third, amended", true).unwrap();
     assert_eq!(git.last_message(&root), "third, amended");
     // 以 `#` 开头的行属于提交说明的正文，不能当作注释删除。
-    git.commit(&root, "#42 修复登录\n\n# 不是注释", false, true)
+    git.commit(&root, "#42 修复登录\n\n# 不是注释", true)
         .unwrap();
     assert_eq!(git.last_message(&root), "#42 修复登录\n\n# 不是注释");
     // 没有可提交的内容时返回错误，原因取自 `git` 的输出。
-    assert!(git.commit(&root, "nothing", false, false).is_err());
-    assert!(git.commit(&root, "nothing", true, false).is_err());
+    assert!(git.commit(&root, "nothing", false).is_err());
 
     // 取消暂存：新加入暂存区的文件恢复为未跟踪，改过的文件恢复为未暂存；工作区的内容不变。
     let c = root.join("c.rs");
@@ -419,7 +420,7 @@ fn runs_the_real_git() {
         (e_entry.staged, e_entry.unstaged),
         (Some(Change::Modified), Some(Change::Modified))
     );
-    git.commit(&root, "only the first", false, false).unwrap();
+    git.commit(&root, "only the first", false).unwrap();
     let head = git.head_content(&root, &e, &cancel).unwrap().unwrap();
     assert_eq!(String::from_utf8(head).unwrap(), first);
     assert_eq!(std::fs::read_to_string(&e).unwrap(), worktree);
@@ -774,7 +775,7 @@ fn untrusted_repository_commands_do_not_run() {
     assert!(!marker.exists(), "不可信的仓库里运行了配置中的命令");
     let risks = git.untrusted(&root).expect("应当不可信");
     assert_eq!(risks.filters, ["x"]);
-    let refused = git.commit(&root, "m", true, false);
+    let refused = git.commit(&root, "m", false);
     assert!(refused.unwrap_err().contains("信任"));
     assert!(git.operate(&root, &["switch", "-c", "b"]).is_err());
 
@@ -818,14 +819,12 @@ fn reading_runs_no_signature_or_textconv_program() {
     let root = winc_config::files::canonicalize(&dir).unwrap();
     let sh = |args: &[&str], stdin: &str| {
         use std::io::Write;
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(&root)
+        let mut command = fixture_command(&root);
+        command
             .args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
         child
             .stdin
             .take()
@@ -1086,10 +1085,11 @@ fn undoing_a_commit_keeps_its_changes_staged() {
     std::fs::write(&a, "one\n").unwrap();
     let only = std::slice::from_ref(&a);
     git.stage(&root, only).unwrap();
-    git.commit(&root, "first", false, false).unwrap();
+    git.commit(&root, "first", false).unwrap();
     let first = git.last_commit(&root).unwrap();
     std::fs::write(&a, "two\n").unwrap();
-    git.commit(&root, "second\n\n正文", true, false).unwrap();
+    git.stage(&root, only).unwrap();
+    git.commit(&root, "second\n\n正文", false).unwrap();
     let second = git.last_commit(&root).unwrap();
     assert_eq!(second.subject, "second");
     assert_eq!(second.message, "second\n\n正文");
@@ -1338,4 +1338,25 @@ fn the_pull_mode_reads_the_branch_setting_first() {
     sh(&["config", "branch.main.rebase", "false"]);
     assert_eq!(git.pull_rebases(&dir), Some(false));
     let _ = remove_repo(&dir);
+}
+
+/// 依赖 MSYS2 运行时的 `git` 的命令把 `noglob` 放在 `MSYS` 选项的最后；其他 `git` 的命令不改
+/// `MSYS`：它会传给 `git` 拉起的 `sh.exe`，改变变基时编辑器命令的引号解析。
+#[test]
+fn only_msys_git_commands_turn_off_argument_expansion() {
+    let Some(mut git) = real_git() else {
+        return;
+    };
+    let msys = |git: &Git| {
+        let command = git.command(Path::new("."));
+        let value = (command.get_envs())
+            .find(|(name, _)| name.eq_ignore_ascii_case("MSYS"))
+            .and_then(|(_, value)| value);
+        value.map(|value| value.to_string_lossy().into_owned())
+    };
+    git.msys = true;
+    assert!(msys(&git).is_some_and(|value| value.ends_with("noglob")));
+    git.msys = false;
+    let inherited = std::env::var_os("MSYS").map(|value| value.to_string_lossy().into_owned());
+    assert_eq!(msys(&git), inherited);
 }

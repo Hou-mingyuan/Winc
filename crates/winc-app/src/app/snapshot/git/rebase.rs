@@ -1,4 +1,4 @@
-//! 交互式变基对话框的测试：从日志发起、调整顺序和处理方式、按键、开始变基和截图。
+//! 交互式变基对话框的测试：从日志发起、调整顺序和处理方式、按键、开始变基。
 
 use winc_editor::git::RebaseAction;
 
@@ -107,17 +107,40 @@ fn keys_select_move_and_set_actions() {
     assert!(dir.join("c.txt").exists() && !dir.join("d.txt").exists());
 }
 
+/// 编辑提交说明：长说明打开时从标题行显示，滚轮在信息框上滚动它（#1331）。
 #[test]
-#[ignore = "截图，手动运行"]
-fn snapshot_rebase_dialog() {
-    let Some((mut app, _dir)) = rebasing("rebase-shot") else {
+fn a_long_message_opens_at_its_title_and_scrolls_with_the_wheel() {
+    use winit::dpi::PhysicalPosition;
+    use winit::event::MouseScrollDelta;
+
+    let Some((mut app, dir)) = four_commits("git-reword-long") else {
         return;
     };
-    letter(&mut app, "p");
-    key(&mut app, NamedKey::ArrowDown);
-    letter(&mut app, "d");
-    key(&mut app, NamedKey::ArrowDown);
-    letter(&mut app, "f");
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    shoot(&mut app, "git-rebase");
+    let body = (1..40).map(|n| format!("第 {n} 行")).collect::<Vec<_>>();
+    git_in(
+        &dir,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "标题",
+            "-m",
+            &body.join("\n"),
+        ],
+    );
+    app.git_refresh();
+    app.start_reword(rev(&dir, "HEAD"));
+    paint(&mut app);
+    let field = &app.overlays.form_dialog.as_ref().unwrap().name;
+    assert_eq!(field.view.scroll, 0.0);
+
+    let message = app.dialog_layout().branch;
+    app.on_mouse_move(message.x + 20.0, message.y + message.h / 2.0);
+    app.on_wheel(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
+        0.0, -80.0,
+    )));
+    paint(&mut app);
+    let field = &app.overlays.form_dialog.as_ref().unwrap().name;
+    assert!(field.view.scroll > 0.0);
 }
