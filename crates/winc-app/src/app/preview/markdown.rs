@@ -34,6 +34,7 @@ use crate::system;
 mod block_menu;
 pub(crate) use block_menu::{BlockTarget, CALLOUT_ALERTS};
 mod book;
+mod code;
 pub(crate) mod drag;
 mod folds;
 mod images;
@@ -1087,7 +1088,7 @@ impl App {
     ///
     /// 可编辑的预览中改为放置文档的光标，见 [`App::click_live`]。
     pub(in crate::app) fn click_markdown(&mut self, x: f32, y: f32) {
-        self.focus = crate::app::Focus::Editor;
+        self.set_focus(crate::app::Focus::Editor);
         // 内容一栏两侧的空白：分栏时将键盘焦点交给预览，但不放置光标、不开始选择，保留已有选区。
         if !crate::app::preview::markdown::laid::in_content(self, x, y) {
             if !self.markdown_live() {
@@ -1183,7 +1184,7 @@ impl App {
             self.set_preview_mode(PreviewMode::Split);
         }
         self.preview.markdown.focused = false;
-        self.focus = crate::app::Focus::Editor;
+        self.set_focus(crate::app::Focus::Editor);
         self.place_caret_at_source(source);
     }
 
@@ -1201,7 +1202,7 @@ impl App {
         if !self.preview.markdown.area.contains(x, y) || (on_control && picture.is_none()) {
             return false;
         }
-        self.focus = crate::app::Focus::Editor;
+        self.set_focus(crate::app::Focus::Editor);
         if self.markdown_live() {
             self.preview.markdown.menu_image = self.image_at(x, y);
             self.preview.markdown.menu_source =

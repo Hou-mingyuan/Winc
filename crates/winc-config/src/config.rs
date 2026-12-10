@@ -11,7 +11,7 @@ mod transfer;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::files::{config_dir, write_atomic};
+use crate::files::{config_dir, write_atomic, write_private};
 use crate::json::{self, Json};
 use fields::*;
 use winc_i18n::{LocaleChoice, t};
@@ -278,6 +278,10 @@ pub struct Config {
     pub tree_sort_order: Option<TreeSortOrder>,
     /// 鼠标停在文件树的文件上时是否显示它的大小和修改时间；未设置时不显示。
     pub tree_show_details: Option<bool>,
+    /// 滚动文件树时是否将上级目录固定在顶部，默认为是。
+    pub tree_sticky_scroll: Option<bool>,
+    /// 是否显示文件树的缩进参考线，默认为是。
+    pub tree_show_indent_guides: Option<bool>,
     /// 侧栏中放不下的名称在悬停时是否展开；关闭时改用提示框。未设置时展开。
     pub ui_expand_long_names: Option<bool>,
     /// 「在外部终端中打开」使用的终端程序；未设置时使用系统默认的终端程序。
@@ -1342,13 +1346,15 @@ impl Config {
         let mut backup = None;
         if original.is_none() || comments {
             let path = path.with_extension("json.bak");
-            std::fs::write(&path, &old)?;
-            private_if(base.has_credentials(), &path)?;
+            write_backup(&path, &old, base.has_credentials())?;
             backup = Some(Backup { path, comments });
         }
         let text = self.render(original.map(|root| (root, base)));
-        write_atomic(path, &text)?;
-        private_if(self.has_credentials(), path)?;
+        if self.has_credentials() {
+            write_private(path, &text)?;
+        } else {
+            write_atomic(path, &text)?;
+        }
         Ok(Saved {
             config: Config::parse(&text).0,
             backup,
@@ -1376,21 +1382,30 @@ pub struct Backup {
     pub comments: bool,
 }
 
-/// `secret` 为真（配置含有凭据）时把文件 `path` 设为只有本人可以读写，同一台机器上的其他用户
-/// 读不到；其他平台上不做处理。
+/// 把 `bytes` 写入备份文件 `path`；`secret` 为真（配置含有凭据）时文件只有本人可以读写，同一台机器
+/// 上的其他用户读不到；其他平台上不做处理。权限在写入内容之前设好，已有的备份文件也一样。
 ///
 /// # Errors
 ///
-/// 修改权限失败时返回 `std::io::Error`。
-fn private_if(secret: bool, path: &Path) -> std::io::Result<()> {
+/// 创建、修改权限或写入失败时返回 `std::io::Error`。
+fn write_backup(path: &Path, bytes: &[u8], secret: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     if secret {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.set_len(0)?;
+        return file.write_all(bytes);
     }
     #[cfg(not(unix))]
-    let _ = (secret, path);
-    Ok(())
+    let _ = secret;
+    std::fs::write(path, bytes)
 }
 
 /// 返回用户级配置文件的路径；无法确定用户目录时返回 `None`。
