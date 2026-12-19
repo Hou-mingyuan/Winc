@@ -153,12 +153,12 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         ),
         FormKind::Question(..)
         | FormKind::Remote { .. }
+        | FormKind::Tag { .. }
         | FormKind::Connect
         | FormKind::ForwardPort(_)
         | FormKind::GoToRevision
         | FormKind::CompareRevision { .. }
         | FormKind::RenameGroup(_)
-        | FormKind::LogPath
         | FormKind::AddRepository => {
             return draw_question(app, frame, layout);
         }

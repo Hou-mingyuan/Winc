@@ -800,7 +800,7 @@ impl App {
                 .into_iter()
                 .collect()
         } else if self.focus == Focus::CommitList {
-            self.selected_commit_paths()
+            self.commit_selection()
         } else {
             self.shortcut_target().into_iter().collect()
         };
@@ -823,7 +823,7 @@ impl App {
                 .shortcut_target()
                 .ok_or(winc_i18n::t!("cmd-no-selected-file")),
             (Action::RevealInFinder, Focus::CommitList) => {
-                let paths = self.selected_commit_paths();
+                let paths = self.commit_selection();
                 let [path] = paths.as_slice() else {
                     return Err(winc_i18n::t!("cmd-reveal-select-one-file"));
                 };
@@ -908,12 +908,8 @@ impl App {
             Action::ShowPreviewSource | Action::ShowPreviewSplit | Action::ShowPreviewOnly => {
                 return self.editor.active().is_some_and(|doc| doc.can_preview());
             }
-            Action::ToggleOtherTerminalPanel
-                if !self
-                    .terminal
-                    .dock_has_tabs(crate::app::terminal::Dock::Other) =>
-            {
-                return false;
+            Action::ToggleOtherTerminalPanel => {
+                return self.terminal.other.open || self.other_terminal_button();
             }
             // 两侧面板都在用时，各终端分别移到另一侧，不再整体换位置。
             Action::ToggleTerminalPosition if self.terminal.other_dock_in_use() => return false,

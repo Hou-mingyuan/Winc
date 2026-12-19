@@ -103,7 +103,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::LspStop => t!("cmd-lsp-stop"),
         MenuCommand::LspRestart => t!("cmd-lsp-restart"),
         MenuCommand::LspLog => t!("lsp-log"),
-        MenuCommand::LspLogOf(_) => "",
+        MenuCommand::LspInfo(_) | MenuCommand::LspLogOf(_) => "",
         MenuCommand::LspProblems => t!("lsp-problems"),
         MenuCommand::LspRevoke => t!("lsp-revoke"),
         MenuCommand::LspSilence => t!("lsp-silence"),
@@ -310,15 +310,10 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         },
         MenuCommand::GitStashOp(op, _) => op.label(),
         MenuCommand::GitDropAllStashes => t!("git-stash-drop-all"),
-        MenuCommand::LogAuthor(0) => t!("menu-log-all-authors"),
         MenuCommand::LogSince(0) => t!("menu-log-all-dates"),
-        MenuCommand::LogPath(0) => t!("menu-log-all-paths"),
-        MenuCommand::LogPathOther => t!("menu-log-other-path"),
-        MenuCommand::LogAuthorMe => t!("menu-log-author-me"),
         MenuCommand::LogColumn(column) => column.label(),
         MenuCommand::LogFirstParent => t!("git-log-first-parent"),
-        MenuCommand::LogRepo(_) | MenuCommand::LogSince(_) | MenuCommand::LogPath(_) => "",
-        MenuCommand::LogAuthor(_) | MenuCommand::FormRemote(_) => "",
+        MenuCommand::LogSince(_) | MenuCommand::FormRemote(_) => "",
         MenuCommand::GitAbort => t!("git-operation-abort"),
         MenuCommand::GitBranch(op, _) => op.label(),
         MenuCommand::Language(i) | MenuCommand::SkipOnSave(i) => {
@@ -352,6 +347,9 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::SearchStyle(i) => winc_config::SearchStyle::ALL
             .get(i)
             .map_or("", |&choice| crate::layout::search_style_label(choice)),
+        MenuCommand::OpenFolderIn(i) => crate::layout::OPEN_FOLDER_CHOICES
+            .get(i)
+            .map_or("", |&choice| crate::layout::open_folder_label(choice)),
         MenuCommand::DropFolder(i) => winc_config::FolderDrop::ALL
             .get(i)
             .map_or("", |&choice| crate::layout::drop_folder_label(choice)),
@@ -415,6 +413,7 @@ pub(super) fn command_label(command: MenuCommand) -> &'static str {
         MenuCommand::CloseProject => t!("menu-close-project"),
         MenuCommand::Cut => t!("cmd-cut"),
         MenuCommand::Copy => t!("cmd-copy"),
+        MenuCommand::CopyMarkdown => t!("menu-copy-markdown"),
         MenuCommand::Paste => t!("cmd-paste"),
         MenuCommand::ForwardPort => t!("workspace-port-forward"),
         MenuCommand::PortOpen(_) => t!("workspace-port-open"),
