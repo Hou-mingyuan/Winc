@@ -145,11 +145,13 @@ impl App {
         self.git_scan_repositories();
         self.finish_name_input();
         self.overlays.picker.places = None;
+        self.overlays.picker.log_choices = None;
         self.overlays.picker.branch_rows = None;
         self.overlays.picker.folders = false;
         self.overlays.picker.recent_files = false;
         self.overlays.picker.languages = false;
         self.overlays.picker.wsl_distros = false;
+        self.overlays.picker.tab_windows = None;
         self.overlays.picker.snippets = false;
         self.overlays.picker.python = None;
         self.overlays.picker.notices = false;
@@ -400,9 +402,12 @@ impl App {
             let Ok(git) = tool else {
                 return;
             };
-            // 各仓库的状态读完后一次写入，列表只重排一次；中途取消时写入已读到的部分。
+            // 各仓库的状态读完后一次写入，列表只重排一次；中途取消时丢弃，避免写回已移除仓库的缓存。
             let mut read: Vec<(PathBuf, Status)> = Vec::new();
             let flush = |read: Vec<(PathBuf, Status)>| {
+                if cancel.is_cancelled() || read.is_empty() {
+                    return;
+                }
                 let mut summaries = summaries.lock().unwrap_or_else(PoisonError::into_inner);
                 summaries.extend(read);
                 version.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -439,13 +444,17 @@ impl App {
                             fresh.insert(tree.path.clone(), (basis, count));
                         }
                     }
-                    *divergence.lock().unwrap_or_else(PoisonError::into_inner) = fresh;
-                    version.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    if !cancel.is_cancelled() {
+                        *divergence.lock().unwrap_or_else(PoisonError::into_inner) = fresh;
+                        version.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    }
                 }
-                worktrees
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(root, trees);
+                if !cancel.is_cancelled() {
+                    worktrees
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(root, trees);
+                }
                 for path in paths {
                     if cancel.is_cancelled() || left == 0 {
                         break 'repositories;
