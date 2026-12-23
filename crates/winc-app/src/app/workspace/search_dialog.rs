@@ -1,6 +1,6 @@
 //! 在文件中查找的对话框：标题行是标题、结果统计，右端是范围（整个项目或当前文件所在的目录）、「在底
-//! 部显示」和关闭按钮；下面依次是查询框（右端是搜索选项和「过滤」）、文件掩码、各处匹配和选中处的上
-//! 下文。拖动标题行的空白处移动、拖动边缘改变大小，按 Esc、关闭按钮或打开一处结果时关闭。
+//! 部显示」和关闭按钮。下面依次是查询框（右端是搜索选项和「过滤」）、文件掩码和「排除」、各处匹配和
+//! 选中处的上下文。拖动标题行的空白处移动、拖动边缘改变大小，按 Esc、关闭按钮或打开一处结果时关闭。
 //!
 //! 「在面板中显示」把结果放进面板的「搜索」标签：顶部一行是查询和结果统计，左边是各处匹配，右边是
 //! 选中处的上下文，与对话框共用查询、结果和选中项；面板标题栏上的「在对话框中打开」回到对话框。
@@ -78,10 +78,14 @@ pub enum DialogPart {
     Stop,
     /// 查询输入框。
     Query,
-    /// 查询框右端的「过滤」：显示或隐藏文件掩码。
+    /// 查询框右端的「过滤」：显示或隐藏文件掩码和「排除」。
     MaskToggle,
     /// 文件掩码输入框。
     Mask,
+    /// 「排除」输入框。
+    Exclude,
+    /// 「排除」输入框右端的「搜索被忽略的文件」。
+    Ignored,
     /// 范围：0 整个项目，1 目录，2 当前文件，3 打开的文件。
     Scope(usize),
     /// 搜索选项开关：0 区分大小写，1 全字匹配，2 正则。
@@ -140,6 +144,9 @@ pub(crate) struct DialogParts {
     pub mask_toggle: Rect,
     /// 文件掩码的输入框；隐藏时高度为 0。
     pub mask: Rect,
+    /// 「排除」的输入框和其中靠右的「搜索被忽略的文件」，隐藏时高度为 0。
+    pub exclude: Rect,
+    pub ignored_toggle: Rect,
     /// 结果列表，按快速打开面板的行排布。
     pub list: PickerParts,
     /// 预览的标题行（文件名和所在目录）和代码区。
@@ -156,6 +163,11 @@ pub struct SearchDialog {
     pub(crate) query: crate::field::TextField,
     /// 文件掩码：逗号分隔的 glob；显示时只搜索匹配的文件。
     pub(crate) mask: crate::field::TextField,
+    /// 「排除」：逗号分隔的 glob，不搜索匹配的文件。
+    pub(crate) exclude: crate::field::TextField,
+    /// 是否也搜索被忽略的文件。
+    pub(crate) include_ignored: bool,
+    /// 是否显示并应用文件掩码、「排除」和「搜索被忽略的文件」。
     pub(crate) mask_on: bool,
     /// 搜索范围：整个项目、目录、当前文件或打开的文件。
     pub(crate) scope: SearchScope,
@@ -299,16 +311,18 @@ pub(crate) struct DockParts {
 
 impl SearchDialog {
     fn query_of(&self) -> Query {
+        let filter = |field: &crate::field::TextField| match self.mask_on {
+            true => field.text().to_owned(),
+            false => String::new(),
+        };
         Query {
             text: self.query.text().to_owned(),
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
             regex: self.regex,
-            include: if self.mask_on {
-                self.mask.text().to_owned()
-            } else {
-                String::new()
-            },
+            include: filter(&self.mask),
+            exclude: filter(&self.exclude),
+            include_ignored: self.mask_on && self.include_ignored,
             ..Query::default()
         }
     }
@@ -337,14 +351,22 @@ impl App {
         self.open_search_dialog_with(seed);
     }
 
-    /// 从侧栏的搜索面板打开对话框，带上面板的查询、过滤条件和搜索选项；面板没有查询时与
+    /// 从侧栏的搜索面板打开对话框，带上面板的查询、范围、过滤条件和搜索选项；面板没有查询时与
     /// [`Self::open_search_dialog`] 相同。
     pub(in crate::app) fn open_search_dialog_from_panel(&mut self) {
         let g = &self.panels.global;
         let query = g.query.text().to_owned();
-        let include = g.include.text().trim().to_owned();
-        let (case, word, regex) = (g.case_sensitive, g.whole_word, g.regex);
-        let dir = (!include.is_empty() && !include.contains([',', '*', '?', '[', '{']))
+        let include = match g.mask_applied() {
+            true => g.include.text().trim().to_owned(),
+            false => String::new(),
+        };
+        let exclude = g.exclude.text().trim().to_owned();
+        let ignored = g.include_ignored;
+        let (case, word, regex, open_only) = (g.case_sensitive, g.whole_word, g.regex, g.open_only);
+        // 只搜索打开的文件时，目录仍是文件掩码，不能改为遍历整个目录。「排除」里有路径时同样如此：
+        // 路径相对于工作区的根目录，而不是所选的目录。
+        let whole = open_only || exclude.contains(['/', '\\']);
+        let dir = (!whole && !include.is_empty() && !include.contains([',', '*', '?', '[', '{']))
             .then(|| {
                 let root = self.editor.root()?;
                 let rel = include.strip_prefix("./").unwrap_or(&include);
@@ -353,20 +375,30 @@ impl App {
             })
             .flatten();
         let d = &mut self.search_dialog;
-        let options = (d.case_sensitive, d.whole_word, d.regex);
+        let scope = if open_only {
+            SearchScope::Open
+        } else if dir.is_some() {
+            SearchScope::Directory
+        } else {
+            SearchScope::Project
+        };
+        let masked = dir.is_none() && !include.is_empty();
+        let before = d.query_of();
+        let moved = d.scope != scope || (dir.is_some() && d.dir != dir);
         (d.case_sensitive, d.whole_word, d.regex) = (case, word, regex);
-        if options != (case, word, regex) {
+        (d.scope, d.mask_on) = (scope, masked || !exclude.is_empty() || ignored);
+        if d.mask_on {
+            d.mask.set_text(if masked { &include } else { "" });
+            d.exclude.set_text(&exclude);
+            d.include_ignored = ignored;
+        }
+        // 查询文字不变时，搜索条件有任何变化也要重新搜索。
+        if moved || before != d.query_of() {
             d.engine.clear();
         }
-        if let Some(dir) = dir {
-            d.scope = SearchScope::Directory;
-            d.dir = Some(dir);
-            d.mask_on = false;
+        if dir.is_some() {
+            d.dir = dir;
             return self.open_search_dialog_core((!query.is_empty()).then_some(query), true);
-        }
-        if !include.is_empty() {
-            d.mask.set_text(&include);
-            d.mask_on = true;
         }
         if query.is_empty() {
             return self.open_search_dialog();
@@ -516,7 +548,10 @@ impl App {
         self.search_dialog.query.remember();
         let query = self.search_dialog.query.text().to_owned();
         self.record_search_history(&query);
-        if matches!(self.focus, Focus::SearchDialog | Focus::SearchMask) {
+        if matches!(
+            self.focus,
+            Focus::SearchDialog | Focus::SearchMask | Focus::SearchExclude
+        ) {
             self.set_focus(Focus::Editor);
         }
         self.request_redraw();
@@ -651,8 +686,9 @@ impl App {
             };
             let mut query = d.query_of();
             if d.scope == SearchScope::File {
-                // 单文件搜索不受文件掩码过滤，避免未命名文档或指定文件被误过滤。
+                // 单文件搜索不受文件掩码和「排除」过滤，避免未命名文档或指定文件被误过滤。
                 query.include.clear();
+                query.exclude.clear();
             }
             d.engine
                 .start_in_open(root.as_deref(), &query, files, untitled, wake);
@@ -804,7 +840,9 @@ impl App {
     pub(in crate::app) fn focus_in_docked_search(&self) -> bool {
         match self.focus {
             Focus::SearchDock => true,
-            Focus::SearchDialog | Focus::SearchMask => !self.search_dialog.open,
+            Focus::SearchDialog | Focus::SearchMask | Focus::SearchExclude => {
+                !self.search_dialog.open
+            }
             _ => false,
         }
     }
@@ -999,7 +1037,13 @@ impl App {
             0.0
         };
         let mask = Rect::new(x, query_row.bottom() + DIALOG_GAP, w, mask_h);
-        let fields = if mask_h > 0.0 { mask } else { query_row };
+        let gap = if mask_h > 0.0 { DIALOG_GAP } else { 0.0 };
+        let exclude = Rect::new(x, mask.bottom() + gap, w, mask_h);
+        let ignored_toggle = match mask_h > 0.0 {
+            true => Rect::new(mask_toggle.x, exclude.y + 3.0, side, side),
+            false => Rect::default(),
+        };
+        let fields = if mask_h > 0.0 { exclude } else { query_row };
 
         // 输入框下面隔一条分隔线是各处匹配，再下面是预览，一直到卡片底边：预览同编辑区一样，
         // 放不下的最后一行露出一部分，底下不留成段的空白。
@@ -1037,6 +1081,8 @@ impl App {
             options: [case, word, regex],
             mask_toggle,
             mask,
+            exclude,
+            ignored_toggle,
             list,
             preview_head,
             preview,
@@ -1114,6 +1160,12 @@ impl App {
         if parts.mask.contains(x, y) {
             return Some(DialogPart::Mask);
         }
+        if parts.ignored_toggle.contains(x, y) {
+            return Some(DialogPart::Ignored);
+        }
+        if parts.exclude.contains(x, y) {
+            return Some(DialogPart::Exclude);
+        }
         if let Some(i) = parts.scopes.iter().position(|r| r.contains(x, y)) {
             return Some(DialogPart::Scope(i));
         }
@@ -1127,11 +1179,12 @@ impl App {
         Some(DialogPart::Body)
     }
 
-    /// 显示或隐藏文件掩码：显示时焦点移进掩码框，隐藏后不再按掩码过滤。
+    /// 显示或隐藏文件掩码和「排除」：显示时焦点移进掩码框，隐藏后不再过滤。
     pub(in crate::app) fn toggle_search_mask(&mut self) {
         let d = &mut self.search_dialog;
+        let before = d.query_of();
         d.mask_on ^= true;
-        let filtered = !d.mask.text().is_empty();
+        let filtered = before != d.query_of();
         let focus = if d.mask_on {
             Focus::SearchMask
         } else {
@@ -1190,13 +1243,20 @@ impl App {
                 self.set_focus(Focus::SearchDialog);
                 self.click_field(x, y);
             }
-            DialogPart::Mask => {
+            DialogPart::Mask | DialogPart::Exclude => {
                 self.search_dialog.vim_normal = false;
-                self.set_focus(Focus::SearchMask);
+                self.set_focus(match part {
+                    DialogPart::Mask => Focus::SearchMask,
+                    _ => Focus::SearchExclude,
+                });
                 self.click_field(x, y);
                 return self.request_redraw();
             }
             DialogPart::MaskToggle => return self.toggle_search_mask(),
+            DialogPart::Ignored => {
+                self.search_dialog.include_ignored ^= true;
+                self.search_dialog_changed(true);
+            }
             DialogPart::Scope(i) => {
                 let d = &mut self.search_dialog;
                 let scope = match i {
@@ -1213,8 +1273,11 @@ impl App {
             }
             DialogPart::Body => {}
         }
-        // 焦点已在查询或文件掩码中时留在原处。
-        if !matches!(self.focus, Focus::SearchDialog | Focus::SearchMask) {
+        // 焦点已在三个输入框之一中时留在原处。
+        if !matches!(
+            self.focus,
+            Focus::SearchDialog | Focus::SearchMask | Focus::SearchExclude
+        ) {
             self.set_focus(Focus::SearchDialog);
         }
         self.reset_blink();

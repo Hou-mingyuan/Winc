@@ -59,6 +59,20 @@ impl App {
     /// `path` 可以是项目文件（见 [`super::project`]），按其第一个目录判断；该目录位于未连接的
     /// 远端主机时先连接，再打开项目。
     pub(in crate::app) fn open_folder(&mut self, path: &Path) {
+        if let Some((target, folder, virtual_root)) = self.wsl_remote_folder(path) {
+            if winc_backend::remote::is_connected(&target)
+                || self
+                    .link
+                    .shared
+                    .window_with(&virtual_root, self.link.key)
+                    .is_some()
+            {
+                self.open_folder(&virtual_root);
+            } else {
+                self.remote_open(target, folder, crate::app::remote::After::Open);
+            }
+            return;
+        }
         let Some((root, project)) = self.folder_target(path) else {
             return;
         };
@@ -260,6 +274,14 @@ impl App {
     ///
     /// 不处理当前已打开的目录和其他标签，调用方须先完成这些处理。`path` 为项目文件时打开项目。
     pub(crate) fn open_folder_now(&mut self, path: &Path) {
+        if let Some((target, folder, virtual_root)) = self.wsl_remote_folder(path) {
+            if winc_backend::remote::is_connected(&target) {
+                self.open_folder_now(&virtual_root);
+            } else {
+                self.remote_open(target, folder, crate::app::remote::After::Open);
+            }
+            return;
+        }
         let Some((folder, project)) = self.folder_target(path) else {
             return;
         };
@@ -567,30 +589,57 @@ impl App {
     /// 目录 `folder` 开在另一个窗口里时请应用层切到该窗口，返回是否存在已打开 `folder` 的窗口。
     ///
     /// Wayland 上应用不能自行切换窗口：凭本窗口（用户正在操作的窗口）申请的激活令牌切换，令牌
-    /// 发来后再请求（见 `App::activation_token_done`）。合成器不一定照办，可能只把该窗口标记为
+    /// 发来后再请求（见 `App::request_focus`）。合成器不一定照办，可能只把该窗口标记为
     /// 需要注意，因此同时在本窗口说明目录已开在另一个窗口中。
     pub(in crate::app) fn focus_window_with(&mut self, folder: &Path) -> bool {
         let Some(key) = self.link.shared.window_with(folder, self.link.key) else {
             return false;
         };
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(window) = (self.window.handle.clone()).filter(|w| crate::wayland::is_wayland(w))
+        if self
+            .window
+            .handle
+            .as_ref()
+            .is_some_and(|w| crate::wayland::is_wayland(w))
         {
-            use winit::platform::startup_notify::WindowExtStartupNotify;
             let name = winc_editor::display_name(folder);
             self.flash(winc_i18n::t!(
                 "workspace-folder-open-elsewhere",
                 name = name
             ));
+        }
+        self.request_focus(key);
+        true
+    }
+
+    /// 请求切到编号为 `key` 的窗口；当前窗口已持有焦点时不重复激活。
+    pub(crate) fn request_focus(&mut self, key: crate::winc::WindowKey) {
+        if self.link.key == Some(key)
+            && !self.window.hidden
+            && self.window.handle.as_ref().is_some_and(|w| w.has_focus())
+        {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                self.opening.handoff = None;
+            }
+            return;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(window) = self
+            .window
+            .handle
+            .as_ref()
+            .filter(|w| crate::wayland::is_wayland(w))
+        {
+            use winit::platform::startup_notify::WindowExtStartupNotify;
             if let Ok(serial) = window.request_activation_token() {
                 self.opening.handoff = Some((serial, key));
-                return true;
+                return;
             }
         }
         self.link
             .shared
             .request(crate::winc::Request::Focus(key, None));
-        true
     }
 
     /// 合成器发来了编号为 `serial` 的激活令牌 `token`：是为切换窗口申请的，就凭它切过去。
@@ -1035,8 +1084,8 @@ impl App {
         match action {
             StartAction::Settings => self.open_settings(),
             StartAction::NewFile => self.new_file(),
-            StartAction::Open => self.pick(Pick::Open),
-            StartAction::OpenFolder => self.pick(Pick::OpenFolder),
+            StartAction::Open => self.choose_remote_or_pick(Pick::Open),
+            StartAction::OpenFolder => self.choose_folder_to_open(),
             StartAction::CloneRepository => self.open_clone_dialog(),
             StartAction::Remote => self.open_remote_picker(),
             StartAction::Language | StartAction::Theme => {

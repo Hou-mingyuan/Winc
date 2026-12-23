@@ -119,7 +119,11 @@ impl App {
             return true;
         }
         match self.focus {
-            Focus::SearchDialog | Focus::SearchMask if self.search_dialog_normal() => false,
+            Focus::SearchDialog | Focus::SearchMask | Focus::SearchExclude
+                if self.search_dialog_normal() =>
+            {
+                false
+            }
             Focus::Terminal => self.terminal.tab().is_some_and(|t| t.ended.is_none()),
             Focus::Editor
                 if self
@@ -203,6 +207,10 @@ impl App {
             && let Some(window) = &self.window.handle
         {
             window.set_ime_allowed(allowed);
+            #[cfg(windows)]
+            if allowed {
+                crate::windows::reactivate_ime_context(window);
+            }
             self.ime.allowed = Some(allowed);
             // 重新启用后再告知一次候选窗的位置。
             self.ime.last_area = None;
