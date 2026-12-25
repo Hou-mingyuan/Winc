@@ -1,4 +1,4 @@
-//! 图片预览：PNG、JPEG、GIF、WebP、BMP、ICO/CUR 解码为 RGBA，按窗口大小缩放显示；SVG 由
+//! 图片预览：PNG、JPEG、GIF、WebP、TIFF、BMP、ICO/CUR 解码为 RGBA，按窗口大小缩放显示；SVG 由
 //! [`crate::svg`] 按显示大小现场绘制。
 //!
 //! 解码在后台线程进行，标签先打开。很大的图先缩到长边不超过 `KEEP_MAX`（2560 像素）再保留：
@@ -15,15 +15,17 @@ use std::thread;
 use crate::svg::Drawing;
 
 mod animation;
+mod header;
 pub use animation::Gif;
 #[cfg(target_os = "macos")]
 mod imageio;
 mod resample;
+mod tiff;
 
 /// 解码后保留的图片最大边长（像素）。
 ///
 /// 取自调参：长边超过该值的图在解码后缩小，限制内存占用。
-const KEEP_MAX: u32 = 2560;
+pub const KEEP_MAX: u32 = 2560;
 /// 竖长的图解码后至少保留的宽度（像素），原图更窄时为原图的宽度。
 ///
 /// 预览按宽度显示这类图片，只按长边缩小时宽度所剩无几，文字无法辨认。
@@ -36,6 +38,8 @@ const FULL: u32 = u32::MAX;
 ///
 /// 超过时不解码：按 RGBA8 计算，解码结果约需 400 MB（1 亿像素 × 4 字节）。
 pub(crate) const PIXELS_MAX: u64 = 100_000_000;
+/// 插件页面中单张位图和矢量图内嵌位图的像素上限。
+pub const PAGE_PIXELS: u64 = 16_000_000;
 /// 允许读取的图片文件大小上限（字节，256 MiB），超过时拒绝读取。
 pub const FILE_MAX: u64 = 256 << 20;
 /// 允许解码的 `data:image/...` 内联图片最大字节数（20 MiB）。
@@ -281,6 +285,7 @@ fn format_of(path: &Path) -> Option<&'static str> {
         "jpg" | "jpeg" | "jpe" | "jfif" => "JPEG",
         "gif" => "GIF",
         "webp" => "WebP",
+        "tif" | "tiff" => "TIFF",
         "bmp" | "dib" => "BMP",
         "ico" => "ICO",
         "cur" => "CUR",
@@ -411,6 +416,31 @@ fn png_dpi(bytes: &[u8]) -> Option<u32> {
     None
 }
 
+/// 同 [`load_bytes`]，但头部标明的像素数（宽 × 高）超过 `max_pixels` 时不解码，直接拒绝。
+///
+/// 只接受 PNG、JPEG、GIF、WebP 和 TIFF，不能读取尺寸时拒绝。
+///
+/// # Errors
+///
+/// 图片过大、无法识别格式或解码失败时返回原因。
+pub fn load_bytes_within(bytes: &[u8], max_pixels: u64) -> Result<Picture, String> {
+    check_header(bytes, max_pixels)?;
+    load_bytes(bytes)
+}
+
+/// 在分配像素缓冲区前核对图片尺寸。
+pub(crate) fn check_header(bytes: &[u8], max_pixels: u64) -> Result<(), String> {
+    let (width, height) = header::size(bytes)?;
+    if u64::from(width) * u64::from(height) > max_pixels {
+        return Err(winc_i18n::t!(
+            "preview-image-dimensions-too-large",
+            width = width,
+            height = height
+        ));
+    }
+    Ok(())
+}
+
 /// 按内容识别格式并解码内存中的一张图片 `bytes`（docx 等文档包中的图片）。
 ///
 /// 与 [`load`] 相同，很大的图会被缩小。
@@ -462,6 +492,7 @@ fn decode(format: &str, bytes: &[u8], max: u32) -> Result<(Pixels, (u32, u32)), 
         "JPEG" => return decode_jpeg_fitted(bytes, max),
         "GIF" => return decode_gif(bytes, max),
         "WebP" => return decode_webp(bytes, max),
+        "TIFF" => return tiff::decode(bytes, max),
         "BMP" => decode_bmp(bytes),
         _ => decode_ico(bytes),
     }?;
@@ -479,6 +510,12 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
         Some("GIF")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some("WebP")
+    } else if bytes.starts_with(b"II\x2a\x00")
+        || bytes.starts_with(b"MM\x00\x2a")
+        || bytes.starts_with(b"II\x2b\x00")
+        || bytes.starts_with(b"MM\x00\x2b")
+    {
+        Some("TIFF")
     } else if bytes.starts_with(b"BM") {
         Some("BMP")
     } else if bytes.starts_with(&[0, 0, 1, 0]) {
@@ -779,7 +816,6 @@ fn decode_jpeg_fitted(bytes: &[u8], max: u32) -> Result<(Pixels, (u32, u32)), St
 }
 
 /// 只读 JPEG 的头，返回图片大小；大小不合要求（见 [`check_size`]）时返回原因。
-#[cfg(target_os = "macos")]
 fn jpeg_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     use zune_jpeg::zune_core::bytestream::ZCursor;
 

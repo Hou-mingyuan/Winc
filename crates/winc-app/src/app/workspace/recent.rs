@@ -122,7 +122,7 @@ pub(crate) enum Recent<'a> {
 /// 对最近列表的一次修改，在做出的窗口执行后转给其他窗口。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecentChange {
-    /// 清空最近目录和最近文件。
+    /// 清空最近目录、最近文件和最近用过的命令。
     Clear,
     /// 移除一个目录。
     Folder(PathBuf),
@@ -153,9 +153,12 @@ pub(super) fn recent_time() -> u64 {
 }
 
 impl App {
-    /// 询问是否清空最近列表；列表已空时不做任何事。
+    /// 询问是否清空最近列表和最近用过的命令，都为空时不做任何事。
     pub(in crate::app) fn ask_clear_recent(&mut self) {
-        if self.state.recent.is_empty() && self.state.recent_files.is_empty() {
+        if self.state.recent.is_empty()
+            && self.state.recent_files.is_empty()
+            && self.state.recent_commands().is_empty()
+        {
             return;
         }
         self.show_confirm(
@@ -166,7 +169,7 @@ impl App {
         );
     }
 
-    /// 清空最近列表（已确认）。
+    /// 清空最近列表和最近用过的命令（已确认）。
     pub(in crate::app) fn clear_recent(&mut self) {
         self.change_recent(RecentChange::Clear);
     }
@@ -222,7 +225,7 @@ impl App {
         self.set_hover(Hover::None);
         self.hits.start.clear();
         self.hits.picker_parts.clear();
-        if self.overlays.picker.open && self.overlays.picker.folders {
+        if self.overlays.picker.open && self.overlays.picker.folders() {
             self.picker_refresh();
             self.relayout();
         }
@@ -346,24 +349,14 @@ impl App {
     /// 第一条是上一次打开的目录，按 `⌃R` 再按回车即可切回；列表已经打开时，再按一次选中下一条。
     /// 没有打开目录时同样可用。
     pub(in crate::app) fn open_recent_folders(&mut self) {
-        if self.overlays.picker.open && self.overlays.picker.folders {
+        if self.overlays.picker.open && self.overlays.picker.folders() {
             self.picker_move(true);
             return;
         }
         self.finish_name_input();
-        self.overlays.picker.places = None;
+        self.overlays.picker.mode = crate::app::workspace::picker::PickerMode::Folders;
         self.overlays.picker.log_choices = None;
-        self.overlays.picker.branch_rows = None;
-        self.overlays.picker.location_rows = None;
-        self.overlays.picker.remote = None;
-        self.overlays.picker.languages = false;
-        self.overlays.picker.wsl_distros = false;
         self.overlays.picker.tab_windows = None;
-        self.overlays.picker.snippets = false;
-        self.overlays.picker.python = None;
-        self.overlays.picker.notices = false;
-        self.overlays.picker.recent_files = false;
-        self.overlays.picker.folders = true;
         self.overlays.picker.open = true;
         self.overlays.picker.doc = self.editor.active().map(|d| d.id);
         self.overlays.picker.input.set_text("");
@@ -380,7 +373,7 @@ impl App {
     /// 本窗口中打开过的文件同样列出；当前目录之外的文件不列出，它们在「打开最近的项目」中。
     /// 列表已经打开时再执行一次选中下一条，同「打开最近的项目」。
     pub(in crate::app) fn open_recent_files(&mut self) {
-        if self.overlays.picker.open && self.overlays.picker.recent_files {
+        if self.overlays.picker.open && self.overlays.picker.recent_files() {
             self.picker_move(true);
             return;
         }

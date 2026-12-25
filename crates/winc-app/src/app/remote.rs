@@ -9,6 +9,7 @@
 
 mod forwards;
 pub(crate) mod hosts;
+mod lifecycle;
 pub(crate) mod mounts;
 pub(crate) mod passwords;
 pub(crate) mod picker;
@@ -19,7 +20,7 @@ mod shell_setup;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -308,9 +309,11 @@ const INCLUDE_DEPTH: usize = 16;
     reason = "只访问本机：用户主目录中的 ssh 配置"
 )]
 fn hosts_in(path: &Path, depth: usize, hosts: &mut Vec<String>) {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(bytes) = std::fs::read(path) else {
         return;
     };
+    // 注释可能以系统的代码页保存，不是 UTF-8 的字节不影响其余各行。
+    let text = String::from_utf8_lossy(&bytes);
     for host in config_hosts(&text) {
         if !hosts.contains(&host) {
             hosts.push(host);
@@ -510,13 +513,13 @@ enum Signal {
 /// 连接状况变化的通知。
 type Notify = Arc<dyn Fn(Signal) + Send + Sync>;
 
-/// 建立到 `target` 的连接并登记；`ssh` 的输入请求交给 `listener`，没有时不允许它提问。连接
-/// 状况变化时调用 `notify`。
+/// 建立到 `target` 的连接并登记。`ssh` 的输入请求交给 `login` 中的端点，没有时不允许它提问，其中的
+/// 标志是 `Passwords::filled`。连接状况变化时调用 `notify`。
 #[allow(clippy::too_many_arguments)]
 fn connect(
     target: &Target,
     integrate: bool,
-    listener: Option<&Listener>,
+    login: Option<(&Listener, &AtomicBool)>,
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
@@ -530,9 +533,10 @@ fn connect(
     if deploy.programs.is_empty() {
         return Err(t!("workspace-remote-no-server").to_owned());
     }
+    let _connecting = remote::Connecting::begin(target);
     let askpass = target
         .ssh_target()
-        .and_then(|_| listener.and_then(Listener::askpass));
+        .and_then(|_| login.and_then(|(listener, _)| listener.askpass()));
     // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置。本机容器和 WSL 不经 ssh。
     let options = match target.ssh_target() {
         Some(ssh_host) => remote::Ssh {
@@ -543,11 +547,12 @@ fn connect(
     };
     let prepare = |mut command: Command| {
         if let Some(askpass) = &askpass {
-            // `SSH_ASKPASS_REQUIRE` 使 `ssh` 不依赖 `DISPLAY` 和控制终端。
+            // `SSH_ASKPASS_REQUIRE` 使 `ssh` 不依赖控制终端。
             command
                 .env("SSH_ASKPASS", &askpass.program)
                 .env("SSH_ASKPASS_REQUIRE", "force")
                 .env(ASKPASS_ENDPOINT, &askpass.endpoint);
+            remote::set_askpass_display(&mut command);
         }
         command
     };
@@ -581,6 +586,10 @@ fn connect(
     };
     let connection = match deployed {
         Err(ConnectError::Windows(shell)) => {
+            // 探测时的登录已经成功，再次登录时保存的密码仍可自动填入一次。
+            if let Some((_, filled)) = login {
+                filled.store(false, Ordering::Relaxed);
+            }
             let command = deploy
                 .windows_ssh_command(target, options)
                 .map_err(|e| e.to_string())?;
@@ -748,7 +757,7 @@ fn open(
     target: &Target,
     integrate: bool,
     folder: &str,
-    listener: Option<&Listener>,
+    login: Option<(&Listener, &AtomicBool)>,
     notify: Option<&Notify>,
     abort: &remote::Abort,
     report: &dyn Fn(Stage),
@@ -774,7 +783,7 @@ fn open(
         connect(
             target,
             integrate,
-            listener,
+            login,
             notify,
             abort,
             report,
@@ -789,7 +798,7 @@ fn open(
             connect(
                 target,
                 integrate,
-                listener,
+                login,
                 notify,
                 abort,
                 report,
@@ -922,6 +931,13 @@ impl App {
         else {
             return;
         };
+        // 同时只进行一次连接：没有开始的连接不显示为「正在连接」。
+        if let Some(busy) = &self.remote.connecting {
+            let message = t!("workspace-remote-connecting", host = busy.display_name());
+            dialog.error = Some(message);
+            self.request_redraw();
+            return;
+        }
         dialog.running = Some(CONNECTING);
         dialog.error = None;
         // 密钥文件按主机记下：此后经最近的目录、重新连接和终端登录这台主机时都用它。
@@ -974,21 +990,23 @@ impl App {
         self.remote.stepping = matches!(shown, Some(FormKind::Connect));
     }
 
-    /// 连接对话框关闭时调用。用户取消（关闭按钮、`Esc`、「取消」）时中止正在进行的连接，回到
-    /// 主机面板；程序自己关闭时不做任何事。
+    /// 连接对话框关闭时调用。用户取消（关闭按钮、`Esc`、「取消」）时中止它的主机正在进行的连接，
+    /// 回到主机面板。程序自己关闭时不做任何事。
     pub(in crate::app) fn connect_dialog_closed(&mut self) {
         if std::mem::take(&mut self.remote.stepping) {
             return;
         }
+        if self.dialog_connecting() {
+            self.cancel_remote();
+        }
         self.remote.form = None;
-        self.cancel_remote();
         match self.remote.dialog_after {
             After::Terminal => self.open_terminal_host_picker(),
             _ => self.open_remote_picker(),
         }
     }
 
-    /// 询问答复之后回到连接对话框：连接仍在进行时按「正在连接」显示。
+    /// 询问答复之后回到连接对话框：它的主机仍在连接时按「正在连接」显示。
     pub(in crate::app) fn restore_connect_dialog(&mut self) {
         let Some((host, port)) = self.remote.form.clone() else {
             return;
@@ -996,9 +1014,10 @@ impl App {
         if self.remote.connecting.is_none() {
             return;
         }
+        let running = self.dialog_connecting().then_some(CONNECTING);
         self.open_connect_dialog(&host, &port, false);
         if let Some(dialog) = &mut self.overlays.form_dialog {
-            dialog.running = Some(CONNECTING);
+            dialog.running = running;
         }
         self.turn_card(Card::Dialog);
     }
@@ -1056,6 +1075,13 @@ impl App {
             self.notify(NoticeKind::Warning, t!("workspace-remote-disabled"));
         }
         true
+    }
+
+    /// 远端主机上的项目文件 `path` 在后台读取并打开，返回是否为这样的文件。
+    pub(crate) fn opens_remote_project(&mut self, path: &Path) -> bool {
+        winc_backend::is_remote(path)
+            && crate::app::workspace::project::opens_on_host(path)
+            && self.reopen_remote(path)
     }
 
     /// 是否为远端主机的窗口：开着远端主机上的目录，或没有目录、正在连接远端主机。
@@ -1130,7 +1156,10 @@ impl App {
         let quiet = after == After::Restore;
         // 用户自己发起的连接解除「不再自动重试」。
         self.remote.paused &= quiet;
-        remote::set_identity(&target, self.state.remote_key(target.as_str()));
+        // 容器经它所在的主机登录，密钥文件按主机记录。
+        if let Some(host) = target.ssh_target() {
+            remote::set_identity(&host, self.state.remote_key(host.as_str()));
+        }
         let stage = Arc::clone(&self.remote.stage);
         *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let progress = Arc::clone(&self.remote.download_progress);
@@ -1156,7 +1185,7 @@ impl App {
         let integrate = self.config.terminal_shell_integration != Some(false);
         self.spawn_blocking_then(UserEvent::RemoteConnected, move || {
             // 首次连接也要在启动 ssh -G 之前取到登录环境，避免与窗口启动或恢复现场竞速。
-            if cfg!(unix) && std::env::var_os("TERM").is_none() {
+            if cfg!(unix) && !winc_editor::shell::started_from_terminal() {
                 shell.resolve();
             }
             // 端点只在连接期间存在，`listener` 在任务结束时被丢弃。
@@ -1172,6 +1201,7 @@ impl App {
                 Arc::new(notify) as Notify
             });
             let passwords = passwords::Passwords::new(target.as_str(), allowed);
+            let filled = Arc::clone(&passwords.filled);
             let listener = match wake {
                 Some(proxy) if !quiet => Listener::bind(false, move |question| {
                     if let Some(question) = passwords.screen(question) {
@@ -1201,13 +1231,13 @@ impl App {
                     let _ = proxy.send_event(UserEvent::RemoteStage);
                 }
             });
-            let (listener, notify) = (listener.as_ref(), notify.as_ref());
+            let login = listener.as_ref().map(|listener| (listener, &*filled));
             let outcome = open(
                 &target,
                 integrate,
                 &folder,
-                listener,
-                notify,
+                login,
+                notify.as_ref(),
                 &abort,
                 &report,
                 &on_progress,
@@ -1284,11 +1314,12 @@ impl App {
                 );
                 if let Some((target, folder, after)) = self.remote.retry_after_import.take() {
                     // 若连接对话框仍开着则切回「连接中」状态，否则清除 form 让右上角显示进度提示。
+                    let own = self.dialog_is_for(&target);
                     if let Some(dialog) = self
                         .overlays
                         .form_dialog
                         .as_mut()
-                        .filter(|d| matches!(d.kind, FormKind::Connect))
+                        .filter(|d| own && matches!(d.kind, FormKind::Connect))
                     {
                         dialog.error = None;
                         dialog.running = Some(CONNECTING);
@@ -1338,8 +1369,12 @@ impl App {
         }
         // 连接的提示到此为止；它的按钮已经没有可取消的对象。
         self.dismiss_notice(NoticeKey::Connect);
+        self.return_connect_dialog(&target);
         // 经对话框连接：失败的原因写在对话框里（用户取消了询问时不写），改了可以再连。
-        if let (Err(error), Some((host, port))) = (&outcome, self.remote.form.clone()) {
+        let form = self.remote.form.clone();
+        if let (Err(error), Some((host, port))) =
+            (&outcome, form.filter(|_| self.dialog_is_for(&target)))
+        {
             let declined = std::mem::take(&mut self.remote.declined);
             self.open_connect_dialog(&host, &port, false);
             if let Some(dialog) = &mut self.overlays.form_dialog {
@@ -1455,94 +1490,6 @@ impl App {
                         NoticeAction::ConnectionError(error),
                     );
                 }
-            }
-        }
-    }
-
-    /// 处理 `ssh` 送达的输入请求；没有连接在进行时丢弃，askpass 程序按取消处理。
-    pub(in crate::app) fn poll_remote_questions(&mut self) {
-        while let Ok(question) = self.remote.questions.1.try_recv() {
-            if self.remote.connecting.is_some() {
-                self.open_question(Asker::Remote, question);
-            }
-        }
-    }
-
-    /// 到 `target` 的连接意外中断：打开的目录在该主机上时自动重新连接一次（不向用户提问）；
-    /// 不成功时提示，并提供重新连接的按钮。
-    ///
-    /// 没有定时的重试：连接中断时、之后窗口每次重新获得焦点时各试一次（见
-    /// [`App::check_remote`]），电脑从睡眠中醒来、网络恢复后回到窗口即可接上。
-    pub(in crate::app) fn remote_closed(&mut self, target: &Target) {
-        let root = self.editor.root().map(Path::to_path_buf);
-        let Some(root) = root.filter(|root| {
-            winc_backend::locate(root).is_some_and(|location| location.target == *target)
-        }) else {
-            return;
-        };
-        let Some(location) = winc_backend::locate(&root) else {
-            return;
-        };
-        // 连接对话框开着时不抢它的位置：那里的连接结束后，下一次获得焦点再试。
-        let busy = self.remote.connecting.is_some() || self.remote.form.is_some();
-        if busy || self.remote.paused || !self.target_allowed(&location.target) {
-            return;
-        }
-        let path = String::from_utf8_lossy(&location.path).into_owned();
-        self.remote_open(location.target, path, After::Restore);
-    }
-
-    /// 窗口重新获得焦点时调用：打开的目录所在主机的连接已不可用时重新连接（见
-    /// [`App::remote_closed`]）。连接是进程内各窗口共用的，中断的通知只送到发起连接的窗口。
-    pub(in crate::app) fn check_remote(&mut self) {
-        let target = (self.editor.root())
-            .and_then(winc_backend::locate)
-            .map(|location| location.target);
-        if let Some(target) = target.filter(|target| !remote::is_connected(target)) {
-            self.remote_closed(&target);
-        }
-    }
-
-    /// 记为正在连接 `devbox`，返回这次连接的中止入口；不启动 `ssh`。用到它的测试只在 Unix 上
-    /// 编译。
-    #[cfg(all(test, unix))]
-    pub(in crate::app) fn begin_connection_for_test(&mut self) -> remote::Abort {
-        let abort = remote::Abort::default();
-        self.remote.abort = Some(abort.clone());
-        self.remote.connecting = Target::new("devbox");
-        abort
-    }
-
-    /// 取消正在进行的连接（提示上的「取消」）：结束 `ssh`，后台的连接随即以失败返回；服务
-    /// 进程已经启动、正在取得目录的路径时同样有效。
-    pub(in crate::app) fn cancel_remote(&mut self) {
-        if let Some(abort) = &self.remote.abort {
-            self.remote.declined = true;
-            abort.abort();
-        }
-    }
-
-    /// 命令「断开 SSH 连接」：关闭打开的远端目录，并断开到该主机的连接。
-    ///
-    /// 连接是进程内各窗口共用的：其他窗口打开着同一主机上的目录时，它们会提示连接已断开。
-    pub(in crate::app) fn remote_disconnect(&mut self) {
-        let target = (self.editor.root())
-            .and_then(winc_backend::locate)
-            .map(|location| location.target);
-        let Some(target) = target else {
-            return;
-        };
-        // 已提示过：关闭目录的过程中不再弹出连接中断的提示。
-        self.remote.lost = true;
-        self.close_folder();
-        remote::disconnect(&target);
-    }
-
-    /// 关闭 SSH 远程模块时调用：断开全部非 WSL 的远端连接（WSL 为本机子系统，不受该开关影响）。
-    pub(in crate::app) fn stop_remote(&mut self) {
-        for target in remote::connected() {
-            if target.distro().is_none() {
-                remote::disconnect(&target);
             }
         }
     }

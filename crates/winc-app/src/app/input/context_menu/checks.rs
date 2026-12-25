@@ -23,6 +23,16 @@ impl App {
     pub(in crate::app) fn menu_check(&self, command: MenuCommand) -> Option<bool> {
         // 设置中的默认语言：当前的设置打勾。
         let target = self.overlays.context_menu.as_ref().map(|menu| &menu.target);
+        if let (Some(MenuTarget::PreviewProviders(_, _, selected)), MenuCommand::PageOption(i)) =
+            (target, command)
+        {
+            return Some(*selected == Some(i));
+        }
+        if let (Some(MenuTarget::PageSelect(_, _, _, selected)), MenuCommand::PageOption(i)) =
+            (target, command)
+        {
+            return Some(selected.map(usize::from) == Some(i));
+        }
         if let Some(&MenuTarget::MarkdownBlock(element, _)) = target {
             return match command {
                 MenuCommand::MarkdownBlock(BlockOp::Convert(want)) => {
@@ -65,6 +75,9 @@ impl App {
         }
         if let MenuCommand::ShowTab(i) = command {
             return Some(self.editor.active == Some(i));
+        }
+        if let MenuCommand::ShowTableSheet(i) = command {
+            return Some(self.active_table().is_some_and(|v| v.sheet == i));
         }
         if let MenuCommand::DebugSelect(i) = command {
             return Some(self.debug_choice(&self.debug_choices()) == Some(i));
@@ -226,6 +239,9 @@ impl App {
                     .is_some_and(|(choice, _)| *choice == current)
             }
             MenuCommand::NamedTheme(dark, i) => self.theme_slot(dark) == i,
+            MenuCommand::PluginCategory(category) => {
+                self.settings.listed.plugin_category == category
+            }
             MenuCommand::PluginChoice(index) => match target {
                 Some(MenuTarget::PluginChoice(row)) => self
                     .plugin_setting(*row)
@@ -338,6 +354,7 @@ impl App {
                 })
             }
             MenuCommand::SplitPreviewPosition(position) => self.split_position() == position,
+            MenuCommand::ToggleOutline => self.config.outline != Some(false),
             MenuCommand::OutlinePosition(position) => {
                 self.config.outline_position.unwrap_or_default() == position
             }

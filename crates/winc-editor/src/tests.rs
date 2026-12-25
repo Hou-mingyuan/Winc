@@ -53,6 +53,117 @@ fn moving_a_tab_keeps_the_active_document() {
 }
 
 #[test]
+fn new_untitled_inserts_to_the_right_of_active_tab() {
+    let mut editor = Editor::default();
+    let new_id = |e: &mut Editor| {
+        let i = e.new_untitled();
+        e.documents[i].id
+    };
+    let a = new_id(&mut editor);
+    let b = new_id(&mut editor);
+    let c = new_id(&mut editor);
+    let order = |e: &Editor| e.tabs().iter().map(|d| d.id).collect::<Vec<_>>();
+    assert_eq!(order(&editor), [a, b, c]);
+
+    // 活动标签在中间时，新建的未命名标签插到其右侧并成为活动标签。
+    editor.active = Some(0);
+    let inserted = new_id(&mut editor);
+    assert_eq!(editor.active, Some(1));
+    assert_eq!(order(&editor), [a, inserted, b, c]);
+
+    // 活动标签已固定时，新建的未命名标签排在固定分组之后，不破坏固定标签分组。
+    editor.documents[0].set_pinned(true);
+    editor.documents[1].set_pinned(true);
+    editor.active = Some(0);
+    let after_pinned = new_id(&mut editor);
+    assert_eq!(editor.active, Some(2));
+    assert_eq!(order(&editor), [a, inserted, after_pinned, b, c]);
+
+    // 活动标签在最右侧时，继续插到末尾。
+    editor.active = Some(4);
+    let tail = new_id(&mut editor);
+    assert_eq!(editor.active, Some(5));
+    assert_eq!(order(&editor), [a, inserted, after_pinned, b, c, tail]);
+}
+
+/// 输出标签通过独立的文档标识更新，同名页面的修改不能被替换。
+#[test]
+fn output_refresh_preserves_a_dirty_page_with_the_same_title() {
+    let mut editor = Editor::default();
+    let title = "Git 输出";
+    let index = editor.open_page(title);
+    let page = editor.documents[index].id;
+    editor.documents[index].history.mark_unsaved();
+    assert!(!editor.refresh_output_at(page, title, None, "first"));
+    let output = editor.show_output_at(Some(page), title, "second");
+    assert_ne!(output, page);
+    assert!(editor.refresh_output_at(output, "Git Output", Some("more"), ""));
+    assert!(editor.document(page).unwrap().is_dirty());
+    assert_eq!(editor.document(page).unwrap().reading, Some(Reading::Page));
+}
+
+/// 远端改名和移动目录保留文件身份，另存为及后续保存采用实际写入的位置。
+#[cfg(unix)]
+#[test]
+fn remote_source_follows_moves_and_save_as() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = crate::test_util::scratch("remote-source");
+    let target = crate::test_util::loopback("remote-source");
+    let remote =
+        |name: &str| winc_backend::virtual_path(&target, dir.join(name).as_os_str().as_bytes());
+    winc_backend::fs::create_dir_all(remote("src")).unwrap();
+    winc_backend::fs::write(remote("src/a.py"), b"pass").unwrap();
+    let mut editor = Editor::default();
+    editor.open(&remote("src/a.py"));
+    let (_, inode) = editor.active().unwrap().file_source().unwrap();
+    assert!(inode.is_some());
+    for (from, to, file) in [
+        ("src/a.py", "src/b.py", "src/b.py"),
+        ("src", "lib", "lib/b.py"),
+    ] {
+        winc_backend::fs::rename(remote(from), remote(to)).unwrap();
+        editor.moved(&remote(from), &remote(to));
+        assert_eq!(
+            editor.active().unwrap().file_source(),
+            Some((remote(file).as_path(), inode))
+        );
+    }
+    let doc = editor.active_mut().unwrap();
+    std::os::unix::fs::symlink("lib", dir.join("alias")).unwrap();
+    doc.save_as(remote("alias/c.py")).unwrap();
+    assert_eq!(doc.file_source().unwrap().0, remote("lib/c.py"));
+    let original = doc.file_source().unwrap().1;
+    let owner = std::sync::Arc::new(());
+    doc.follow_plugin(1, &owner);
+    assert!(crate::document::lsp::followed_under(&remote("alias")));
+    assert!(!crate::document::lsp::followed_under(&remote("lib")));
+    let moved = rename_at(&remote("alias"), &remote("alias/c.py"), "d.py").unwrap();
+    editor.moved_to(&remote("alias/c.py"), &moved);
+    let doc = editor.active_mut().unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((remote("lib/d.py").as_path(), original))
+    );
+    drop(owner);
+    assert!(!crate::document::lsp::followed_under(&remote("alias")));
+    let job = doc.begin_save().unwrap().unwrap();
+    doc.finish_save(job.run()).unwrap();
+    let written = winc_backend::fs::metadata(remote("lib/d.py"))
+        .unwrap()
+        .unix
+        .unwrap();
+    assert_eq!(
+        doc.file_source(),
+        Some((
+            remote("lib/d.py").as_path(),
+            Some((written.dev, written.ino))
+        ))
+    );
+    winc_backend::remote::disconnect(&target);
+    winc_backend::fs::remove_all(&dir).unwrap();
+}
+
+#[test]
 fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
     let mut editor = Editor::default();
     let first = editor.new_terminal("build");
@@ -64,7 +175,8 @@ fn terminal_tabs_are_not_replaced_by_same_named_tool_output() {
     let output = editor.show_output("build", "compiler output");
     assert_ne!(editor.documents[output].id, terminal);
     assert_ne!(editor.documents[output].id, other);
-    editor.refresh_output("build", Some("\nfinished"), "");
+    let output_id = editor.documents[output].id;
+    editor.refresh_output_at(output_id, "build", Some("\nfinished"), "");
     assert_eq!(
         editor.documents[output].text().rope().unwrap().to_string(),
         "compiler output\nfinished"

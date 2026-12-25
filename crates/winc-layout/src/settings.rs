@@ -22,10 +22,11 @@ mod plugins;
 mod required;
 pub use plugins::{
     CommunityAction, CommunityPluginRow, CommunityView, DETAIL_PAD_X, DETAIL_PAD_Y,
-    PLUGIN_SETTING_INDENT, PROVIDES_GAP, PluginInputsListed, PluginKeyLine, PluginKeysListed,
-    PluginPageRow, PluginRunsListed, PluginShownLine, PluginValueRow, ProvidesLine, ProvidesValue,
-    plugin_check_rect, plugin_detail_lines, plugin_header_menu_rect, plugin_row_menu_rect,
-    plugin_search_rect, provides_layout, shown_lines,
+    PLUGIN_SETTING_INDENT, PROVIDES_GAP, PluginFilePageLine, PluginInputsListed, PluginKeyLine,
+    PluginKeysListed, PluginPageRow, PluginRunsListed, PluginShownLine, PluginValueRow,
+    ProvidesLine, ProvidesValue, plugin_category_label, plugin_check_rect, plugin_detail_lines,
+    plugin_header_menu_rect, plugin_row_menu_rect, plugin_search_rect, provides_layout,
+    shown_lines,
 };
 pub use plugins::{InstalledDetailTab, MarketDetailTab, PluginSplit, PluginTab};
 
@@ -164,6 +165,8 @@ pub enum Setting {
     LineNumbers,
     /// 差异单栏显示。
     DiffInline,
+    /// 并排的差异中未更改的行左右始终在同一排（`editor.diffAlignUnchanged`）。
+    DiffAlign,
     /// 差异中折叠较长的未更改内容。
     DiffCollapse,
     /// 差异按缩进启发式切分纯新增/纯删除（`editor.diffIndentHeuristic`）。
@@ -186,6 +189,8 @@ pub enum Setting {
     FullTabNames,
     /// 在标签栏最左侧显示后退和前进按钮（`editor.tabBarNavigation`）。
     TabBarNavigation,
+    /// 在编辑器标签页上显示关闭按钮（`editor.tabActionCloseVisibility`）。
+    TabActionCloseVisibility,
     /// 双击编辑器的标签时关闭该标签（`editor.closeTabOnDoubleClick`）。
     CloseTabOnDoubleClick,
     /// 单击当前标签时重命名其文件（`editor.renameOnTabClick`）。
@@ -316,6 +321,8 @@ pub enum Setting {
     FormatOnSave,
     /// 保存时修复问题。
     FixOnSave,
+    /// 保存时整理导入。
+    OrganizeImportsOnSave,
     /// 保存时跳过的语言。
     SkipOnSave,
     /// 某种语言（语言 id）的格式化命令。
@@ -408,6 +415,8 @@ pub enum Setting {
     GitClearTrustedRepos,
     /// 光标所在行末尾的追溯提示（`git.inlineBlame`）。
     GitInlineBlame,
+    /// 行尾 Git Blame 悬浮卡片显示延迟（毫秒）。
+    GitInlineBlameHoverDelay,
     /// 提交视图中的提交历史（`git.commitHistory`）。
     GitCommitHistory,
     /// 提交视图中的增删行数（`git.lineCounts`）。
@@ -443,7 +452,7 @@ pub enum Setting {
     GitGenerateCommitMessage,
     /// 模型服务的地址（`ai.baseUrl`）；未设置时使用协议的官方地址。
     AiBaseUrl,
-    /// 模型服务的密钥（`ai.apiKey`）。
+    /// 模型服务的密钥，保存在系统凭据存储中；没有保存时使用配置文件中的 `ai.apiKey`。
     AiApiKey,
     /// 模型服务的接口协议（`ai.protocol`）。
     AiProtocol,
@@ -477,6 +486,8 @@ pub enum Setting {
     InstallPlugin,
     /// 插件列表的筛选框，供键盘导航定位。
     PluginSearch,
+    /// 插件列表顶部的分类筛选按钮。
+    PluginCategory,
     /// 插件列表顶部的可用更新数与「全部更新」按钮。
     PluginUpdateAll,
     /// 定期检查从 Git 安装的插件有无更新（`plugins.checkUpdates`）。
@@ -511,6 +522,8 @@ pub enum Setting {
     PluginLog(usize),
     /// 插件设置页「按钮与命令」一组中的一行：插件与行的序号。
     PluginShown(usize, usize),
+    /// 插件设置页「打开文件」一组的一行：插件序号，行号。开关控制是否用这个页面打开匹配的文件。
+    PluginFilePage(usize, usize),
     /// 插件设置所在的插件、设置序号与类型。
     PluginValue(usize, usize, winc_config::plugin::SettingType),
     /// 插件记住的运行时输入为空时的提示行。
@@ -567,8 +580,10 @@ pub enum Setting {
     FileAssociations,
     /// 登记 Winc 并打开 Windows 的「默认应用」设置页（Windows）。
     DefaultApps,
-    /// 把配置文件导出为一个文件。
+    /// 打开全局配置文件（`config.json`）。
     OpenConfig,
+    /// 打开或新建当前项目的配置文件（`.winc/config.json`）。
+    OpenProjectConfig,
     /// 导出设置。
     ExportSettings,
     /// 用导出的文件替换当前的配置。

@@ -74,7 +74,7 @@ pub fn block_menu(app: &mut App, element: Element) -> Vec<MenuEntry> {
 /// 返回插件设置页「添加插件」按钮的菜单项。
 pub(super) fn install_plugin_menu_entries() -> Vec<MenuEntry> {
     use MenuCommand::{
-        InstallPluginGit, NewPlugin, OpenPluginsFolder, PickDevelopmentPluginFolder,
+        InstallPluginGit, NewCodePlugin, NewPlugin, OpenPluginsFolder, PickDevelopmentPluginFolder,
         PickPluginArchive, PickPluginFolder,
     };
     use MenuEntry::{Item, Separator};
@@ -86,6 +86,7 @@ pub(super) fn install_plugin_menu_entries() -> Vec<MenuEntry> {
         Separator,
         Item(PickDevelopmentPluginFolder, true),
         Item(NewPlugin, true),
+        Item(NewCodePlugin, true),
         Separator,
         Item(OpenPluginsFolder, true),
     ]
@@ -360,6 +361,7 @@ pub fn repository_menu(relative: bool) -> Vec<MenuEntry> {
         Item(GitAction(Action::GitShowLog), true),
         Item(CompareWithBranch, true),
         Separator,
+        Item(OpenInNewWindow, true),
         Item(Reveal, true),
         Item(OpenInTerminal, true),
         Separator,
@@ -477,6 +479,7 @@ pub(super) fn tab_menu(
         Item(MoveToSplitRight, docs.len() > 1),
         Item(MoveToSplitDown, docs.len() > 1),
         Item(MoveToNewWindow, movable),
+        Item(CopyToNewWindow, movable),
         Item(MoveToOtherWindow, movable && other_window),
         Separator,
         Item(CopyPath, file.copy),
@@ -747,24 +750,29 @@ pub fn commit_file_menu(
 }
 
 /// 返回提交视图里选中了多个文件、右键点在其中一个上时的菜单项：打开（`any_exists`：有还在
-/// 磁盘上的）、暂存、取消暂存、回滚、储藏、复制路径、相对路径和文件名，都作用于选中的各个文件。
-pub fn commit_selection_menu(any_exists: bool) -> Vec<MenuEntry> {
+/// 磁盘上的）、暂存、取消暂存（全部为冲突文件时不显示）、回滚、储藏、复制路径、相对路径和文件名，
+/// 都作用于选中的各个文件。
+pub fn commit_selection_menu(any_exists: bool, all_conflicted: bool) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
 
-    vec![
-        Item(GitOpenFile, any_exists),
-        Separator,
-        Item(CommitCheck(true), true),
-        Item(CommitCheck(false), true),
-        Separator,
+    let mut menu = vec![Item(GitOpenFile, any_exists), Separator];
+    if !all_conflicted {
+        menu.extend([
+            Item(CommitCheck(true), true),
+            Item(CommitCheck(false), true),
+            Separator,
+        ]);
+    }
+    menu.extend([
         Item(GitRollbackFile, true),
         Item(GitStashFiles, true),
         Separator,
         Item(CopyPath, true),
         Item(CopyRelativePath, true),
         Item(CopyFileName, true),
-    ]
+    ]);
+    menu
 }
 
 /// 返回全局搜索结果里一行的菜单项：打开（目录行没有）；目录、文件行是复制路径、相对路径、文件名和
@@ -958,8 +966,8 @@ pub fn terminal_menu(
 }
 
 /// 返回差异标签里文字的菜单项：右侧（`right`）是剪切、复制、粘贴，光标在改动上
-/// （`on_hunk`）时还有「回滚这处改动」；左侧只读，只有复制。差异是 Git 中的版本（`blame`）时
-/// 最后是同时开关两侧的「逐行追溯」。
+/// （`on_hunk`）时还有「回滚这处改动」；左侧只读，只有复制。两侧都有「复制代码引用」，差异是
+/// Git 中的版本（`blame`）时最后是同时开关两侧的「逐行追溯」。
 pub fn diff_menu(right: bool, on_hunk: bool, blame: bool) -> Vec<MenuEntry> {
     use MenuCommand::*;
     use MenuEntry::{Item, Separator};
@@ -975,6 +983,7 @@ pub fn diff_menu(right: bool, on_hunk: bool, blame: bool) -> Vec<MenuEntry> {
     } else {
         vec![Item(Copy, true)]
     };
+    menu.extend([Separator, Item(CopyReference, true)]);
     if blame {
         menu.extend([Separator, Item(ToggleBlame, true)]);
     }
@@ -1097,7 +1106,7 @@ pub(in crate::app) fn tool_setting(task: Task, id: &'static str) -> Setting {
 /// 系统菜单在第一项上方留出的空白（逻辑像素）。
 ///
 /// 弹出位置是第一项的左上角，因此菜单外框比内容高出此值。5 为 macOS 26 上的实测值。
-const MENU_TOP_PADDING: f32 = 5.0;
+pub(in crate::app) const MENU_TOP_PADDING: f32 = 5.0;
 
 /// 按钮下方弹出的菜单与按钮的间距（逻辑像素，取自调参），所有按钮菜单（包括「⋯」）共用。
 const MENU_GAP: f32 = 4.0;
@@ -1105,6 +1114,11 @@ const MENU_GAP: f32 = 4.0;
 /// 返回在按钮下方弹出菜单时传给系统的位置：菜单外框的上沿与按钮相距 [`MENU_GAP`]，左边与按钮对齐。
 pub(in crate::app) fn menu_below(button: Rect) -> (f32, f32) {
     (button.x, button.bottom() + MENU_GAP + MENU_TOP_PADDING)
+}
+
+/// 返回在按钮上方弹出菜单时菜单外框的下沿纵坐标：与按钮上沿相距 [`MENU_GAP`]，与下方弹出的间距相同。
+pub(in crate::app) fn menu_above(button: Rect) -> f32 {
+    button.y - MENU_GAP
 }
 
 /// 「导入主题」菜单：先是选择文件，再按扩展分组列出找到的可导入主题。

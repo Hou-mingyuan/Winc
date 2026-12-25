@@ -148,6 +148,27 @@ pub enum TocTarget {
     Heading(usize),
     /// 标题列表右上角的图钉：钉住后列表一直展开，再点一次取消。
     Pin,
+    /// 钉住目录的右边缘分隔线：拖动调整目录宽度，双击恢复自动宽度。
+    Divider,
+}
+
+/// 标题列表中文字不为空的一个标题。
+#[derive(Debug)]
+pub(crate) struct TocTitle {
+    pub(crate) level: u8,
+    /// 显示的文字，含编号。
+    pub(crate) text: String,
+    /// 所在顶层块的序号。
+    pub(crate) block: usize,
+}
+
+/// 标题列表的内容，按解析结果的序号和是否编号缓存。
+pub(crate) struct TocTitles {
+    pub(crate) serial: usize,
+    pub(crate) numbered: bool,
+    pub(crate) titles: Arc<[TocTitle]>,
+    /// 量过的标题数、字号、缩放比例，以及各行缩进与文字宽度之和的最大值。换字体时清除。
+    pub(crate) widest: Option<((usize, f32, f32), f32)>,
 }
 
 /// 当前标签的 Markdown 预览。
@@ -176,6 +197,8 @@ pub(crate) struct MarkdownPreview {
     pub(crate) parse_serial: usize,
     /// 标题编号和它所依据的解析结果的序号，见 [`App::heading_numbers`]。
     numbers: Option<(usize, Arc<markdown::numbers::HeadingNumbers>)>,
+    /// 标题列表中的标题，文字或编号的设置变化后重新整理。
+    pub(crate) toc_titles: Option<TocTitles>,
     /// LaTeX 原文各行在转换出的 Markdown 中的位置；Markdown 为 `None`。
     pub lines: Option<Arc<LineMap>>,
     /// 最新解析过的文档版本号（`revision`）。
@@ -259,6 +282,10 @@ pub(crate) struct MarkdownPreview {
     pub toc_current: Option<usize>,
     /// 展开的标题列表列出的一段，供滚轮滚动。
     pub toc_list: scroll::TocList,
+    /// 拖动钉住目录右边缘期间的临时宽度（逻辑像素）；未拖动时为 `None`，松开后写入状态文件。
+    pub toc_drag_width: Option<f32>,
+    /// 当前预览区域允许的钉住目录最大宽度（逻辑像素），由排版时按窗口与正文保底宽度算出。
+    pub toc_max_width: f32,
     /// 分帧排版的状态。
     pub catch_up: scroll::CatchUp,
     /// 点击过的标题在正文中的底色：标题的序号与淡出的时钟。
@@ -433,6 +460,7 @@ impl Default for MarkdownPreview {
             parsed: None,
             parse_serial: 0,
             numbers: None,
+            toc_titles: None,
             lines: None,
             checked: None,
             pending: None,
@@ -467,6 +495,8 @@ impl Default for MarkdownPreview {
             toc_picked: None,
             toc_current: None,
             toc_list: scroll::TocList::default(),
+            toc_drag_width: None,
+            toc_max_width: 0.0,
             catch_up: scroll::CatchUp::default(),
             toc_flash: None,
             anchor_flash: None,
@@ -549,62 +579,6 @@ impl MarkdownPreview {
         }
     }
 
-    /// 是否有可释放的图片像素或解码原图。
-    pub(crate) fn has_reclaimable_bitmaps(&self) -> bool {
-        self.images.values().any(|slot| {
-            matches!(
-                slot,
-                ImageSlot::Ready {
-                    picture,
-                    pixels,
-                    drawing,
-                    ..
-                } if drawing.is_empty() && (picture.is_some() || !pixels.is_empty())
-            )
-        })
-    }
-
-    /// 释放不需要的图片数据：`shown` 是绘制范围内的图片，`wanted` 是其中还缺显示大小像素的图片。
-    ///
-    /// 排版只需要图片的宽高，绘制只需要显示大小的像素。不在绘制范围内的图片释放像素和解码后
-    /// 的图片；在绘制范围内、像素已经齐全的图片只释放解码后的图片。占用的内存因此只取决于
-    /// 屏幕上的图片，与文档中图片的数量无关；图片再次进入绘制范围时重新读取。
-    pub(crate) fn release_images(&mut self, shown: &[PathBuf], wanted: &[PathBuf]) {
-        for (path, slot) in &mut self.images {
-            let ImageSlot::Ready {
-                picture,
-                pixels,
-                drawing,
-                ..
-            } = slot
-            else {
-                continue;
-            };
-            // 正在后台绘制的图片保持不变：绘制的结果仍然要采用。
-            if !drawing.is_empty() {
-                continue;
-            }
-            if !shown.contains(path) {
-                pixels.clear();
-                *picture = None;
-            } else if !wanted.contains(path) {
-                *picture = None;
-            }
-        }
-    }
-
-    /// 释放已缓存的图片像素与解码原图，保留图片尺寸与排版结果；再次绘制时按视口重新读取。
-    pub(crate) fn release_bitmaps(&mut self) {
-        self.release_images(&[], &[]);
-    }
-
-    /// 丢弃已读取的图片（联网设置改变时调用）：下次绘制时重新排版并重新读取。
-    pub fn forget_images(&mut self) {
-        self.images.clear();
-        self.urls.clear();
-        self.images_version += 1;
-    }
-
     /// 将预览切换为文档 `doc`（不再显示预览时为 `None`）。
     ///
     /// 释放上一个文档的解析结果、排版和图片，再次显示时重新解析和排版；滚动位置保留。约 1 MB 的
@@ -616,6 +590,7 @@ impl MarkdownPreview {
         self.parsed = None;
         self.parse_serial = self.parse_serial.wrapping_add(1);
         self.numbers = None;
+        self.toc_titles = None;
         self.lines = None;
         self.checked = None;
         self.pending = None;
@@ -1186,7 +1161,7 @@ pub(super) fn preview_line(
 }
 
 /// 返回显示行 `row` 对应的原文行号（小数：自动换行折成多段的行按段数等分）。
-pub(super) fn text_line(doc: &winc_editor::Document, row: f64) -> f32 {
+pub(in crate::app) fn text_line(doc: &winc_editor::Document, row: f64) -> f32 {
     let row = row.max(0.0);
     let (line, part) = doc.line_and_part(row as usize);
     let rows = doc.rows_of(line).max(1) as f64;

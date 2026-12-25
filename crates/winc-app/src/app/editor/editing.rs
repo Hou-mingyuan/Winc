@@ -132,6 +132,7 @@ impl App {
     /// 文本区宽度是否正在逐帧变化：侧栏或终端面板的动画进行中，或正在拖动两者的分隔条。
     pub(in crate::app) fn text_width_changing(&self) -> bool {
         self.panels.sidebar.motion.is_some()
+            || self.plugin_panel_moving()
             || self.terminal.primary.motion.is_some()
             || self.terminal.primary.grow.is_some()
             || self.terminal.other.motion.is_some()
@@ -140,6 +141,7 @@ impl App {
                 self.pointer.drag,
                 Drag::Splitter { .. }
                     | Drag::TerminalDivider { .. }
+                    | Drag::PluginPanelDivider { .. }
                     | Drag::SplitDivider { .. }
                     | Drag::PaneDivider { .. }
             )
@@ -607,7 +609,16 @@ impl App {
     ///
     /// `whole_line` 为 `true` 表示复制的是整行，粘贴到编辑区时插入当前行上方。
     pub(in crate::app) fn set_clipboard(&mut self, text: String, whole_line: bool) {
-        if self.clipboard.set_text(text, whole_line) {
+        self.set_clipboard_code(text, None, whole_line);
+    }
+
+    /// 同时把带语法高亮格式的 `html`（若有）和纯文本 `text` 写入剪贴板。
+    fn set_clipboard_code(&mut self, text: String, html: Option<String>, whole_line: bool) {
+        let written = match html {
+            Some(html) => self.clipboard.set_html(html, text, whole_line),
+            None => self.clipboard.set_text(text, whole_line),
+        };
+        if written {
             self.forget_remote_copy();
         }
     }
@@ -641,7 +652,7 @@ impl App {
     /// 复制选区（`cut` 为 `true` 时剪切）；没有选区时操作光标所在的整行。
     pub(in crate::app) fn copy(&mut self, cut: bool) {
         // 三栏合并左右只读栏有选区时复制该选区（只读，剪切不修改）。
-        if !cut && self.copy_merge_side() {
+        if self.copy_merge_side() {
             return;
         }
         // 十六进制视图：复制选中的字节，写成十六进制；只读，不能剪切。
@@ -713,7 +724,8 @@ impl App {
             content.push_str(doc.line_ending.as_str());
         }
 
-        self.set_clipboard(content, whole_line);
+        let html = self.build_copy_html(&[range], content.len());
+        self.set_clipboard_code(content, html, whole_line);
 
         if cut {
             self.run(if whole_line {
@@ -737,6 +749,7 @@ impl App {
         let ending = doc.line_ending.as_str();
         let whole_line = all.iter().all(|s| s.is_empty());
         let mut parts = Vec::with_capacity(all.len());
+        let mut ranges = Vec::with_capacity(all.len());
         let mut copied = 0;
         let mut last_line = None;
         for selection in &all {
@@ -763,12 +776,14 @@ impl App {
             if whole_line && range.end == text.end_pos() && !part.ends_with(['\n', '\r']) {
                 part.push_str(ending);
             }
+            ranges.push(range);
             parts.push(part);
         }
 
         // 整行各自带有行尾换行符，直接相连；选中的文字之间补充换行符。
         let content = parts.join(if whole_line { "" } else { ending });
-        self.set_clipboard(content, whole_line);
+        let html = self.build_copy_html(&ranges, content.len());
+        self.set_clipboard_code(content, html, whole_line);
 
         if cut {
             if !whole_line && self.markdown_live() && self.live_delete_selection() {
@@ -788,10 +803,14 @@ impl App {
     /// 焦点在输入框时插入文本；在编辑区时粘贴文件、文本或图片，在文件树中粘贴文件或图片
     /// （见 `paste` 模块）。
     pub(in crate::app) fn paste(&mut self) {
+        if self.focus == Focus::PageField && self.paste_page_images() {
+            self.request_redraw();
+            return;
+        }
         match self.focus {
             focus if focus.is_field() => {
                 if let Some(content) = self.clipboard_text() {
-                    self.edit_field(|field| field.insert(&content));
+                    self.insert_field_text(&content);
                 }
             }
             Focus::Editor => self.paste_into_editor(),
@@ -826,6 +845,7 @@ impl App {
             self.use_language(language);
         }
         if let Some(text) = self.markdown_paste(&content).filter(|_| rewrite) {
+            self.vim_record_paste(false);
             self.paste_in_live_gaps(text, |app, text| app.run(Command::Insert(text)));
             return;
         }
@@ -834,6 +854,7 @@ impl App {
             .active()
             .is_some_and(|d| d.selections().0.iter().all(|s| s.is_empty()));
         let whole_line = empty_selection && self.clipboard.holds_line(&content);
+        self.vim_record_paste(whole_line);
         if whole_line {
             self.run(Command::InsertLinesAbove(content));
         } else {
@@ -861,6 +882,9 @@ impl App {
     ///
     /// 文档不可编辑时在状态栏提示原因，不执行命令。
     pub(in crate::app) fn run(&mut self, command: Command) {
+        if self.preview_has_focus() {
+            return;
+        }
         // 就地重命名期间编辑限制在名称之内并同步到各处出现；其他命令先确认重命名。
         if self.lsp_renaming() && self.lsp_rename_command(&command) {
             return;

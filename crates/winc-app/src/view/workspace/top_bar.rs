@@ -3,6 +3,30 @@
 use super::sidebar::git_color;
 use super::*;
 use crate::app::TabHit;
+use crate::app::plugins::page_input::is_page;
+use crate::app::plugins::sidebar_pages::PageTabIcon;
+
+impl App {
+    /// 以 `center` 为中心绘制插件页面的标签图标。
+    pub(crate) fn draw_page_tab_icon(
+        &self,
+        frame: &mut Frame<'_>,
+        doc: &winc_editor::Document,
+        center: (f32, f32),
+        color: Color,
+        clip: Rect,
+    ) {
+        match self.page_tab_icon(doc) {
+            PageTabIcon::Symbol(symbol) => {
+                self.draw_page_tab_symbol(frame, &symbol, center, color, clip);
+            }
+            PageTabIcon::File(name) => {
+                let pos = (center.0 - icons::FILE_WIDTH / 2.0, center.1);
+                draw_file_icon(frame, self, pos, name, clip);
+            }
+        }
+    }
+}
 
 /// 绘制顶栏：底色与编辑区相同，与下方的代码区之间不绘制分隔线。
 ///
@@ -148,7 +172,7 @@ fn tab_labels(app: &App, frame: &mut Frame<'_>) -> Vec<TabLabel> {
         .map(|(index, doc)| {
             let name: &str = &names[index];
             let folder = (counts[name] > 1)
-                .then(|| tab_folder(docs, index))
+                .then(|| app.tab_hint(index))
                 .flatten()
                 .map(|folder| {
                     let width = frame.measure(Font::ui(app.fonts.ui_small), &folder);
@@ -410,8 +434,12 @@ fn draw_tabs(app: &mut App, frame: &mut Frame<'_>) {
                     clip,
                 );
                 icon.0 + icons::FILE_WIDTH + 7.0
+            } else if let Some(symbol) = &ghost.page {
+                let c = (icon.0 + icons::FILE_WIDTH / 2.0, icon.1);
+                app.draw_page_tab_symbol(frame, symbol, c, p.text_muted, clip);
+                icon.0 + icons::FILE_WIDTH + 7.0
             } else {
-                draw_file_icon(frame, p, icon, &ghost.icon, clip) + 7.0
+                draw_file_icon(frame, app, icon, &ghost.icon, clip) + 7.0
             };
             let color = if ghost.active { p.text } else { p.text_muted };
             ui_text(frame, app, text_x, tab, &ghost.name, color, clip);
@@ -604,10 +632,10 @@ fn draw_terminal_return(app: &App, frame: &mut Frame<'_>) {
 /// 最后一帧的模式，且不响应点击。
 fn draw_preview_button(app: &mut App, frame: &mut Frame<'_>) {
     use winc_editor::PreviewMode::*;
-    let group = app.layout.preview;
-    let present = app.editor.active().is_some_and(|d| d.can_preview());
+    let mut group = app.layout.preview;
+    let present = app.can_show_preview();
     if present {
-        app.motion.module_fx.preview_mode = app.editor.active().map(|d| d.preview_mode());
+        app.motion.module_fx.preview_mode = app.display_mode();
     }
     let Some(current) = app.motion.module_fx.preview_mode.filter(|_| group.w > 0.0) else {
         return;
@@ -615,6 +643,12 @@ fn draw_preview_button(app: &mut App, frame: &mut Frame<'_>) {
     let p = &*app.palette;
     let share = app.motion.module_fx.preview.share(present);
     let opacity = app.motion.module_fx.preview.opacity(present);
+    let width = app.provider_width().min(group.w);
+    group.w -= width;
+    if width > 0. {
+        let button = Rect::new(group.right(), group.y, width, group.h);
+        icons::up_down(frame, center(button), p.text_muted, button);
+    }
     let segments = winc_layout::preview_segments(group);
     // 分栏按钮的图标随分栏的方向画成左右或上下两半。
     let rows = app.split_position().vertical();
@@ -682,14 +716,19 @@ fn draw_tab(
             view,
         );
         icon.0 + icons::FILE_WIDTH + 7.0
+    } else if is_page(doc) {
+        let c = (icon.0 + icons::FILE_WIDTH / 2.0, icon.1);
+        app.draw_page_tab_icon(frame, doc, c, p.text_muted, view);
+        icon.0 + icons::FILE_WIDTH + 7.0
     } else {
-        draw_file_icon(frame, p, icon, &tab_icon_name(doc), view) + 7.0
+        draw_file_icon(frame, app, icon, &tab_icon_name(doc), view) + 7.0
     };
     let plain = if (active && !behind) || marked {
         p.text
     } else {
         p.text_muted
     };
+    let show_close = app.tab_close_button_visible();
     let close = tab_close(tab);
     if let Some((_, field)) = rename.as_mut().filter(|(id, _)| *id == doc.id) {
         let field_rect = Rect::new(cx, tab.y + 2.0, (close.x - 4.0 - cx).max(0.0), tab.h - 4.0);
@@ -724,7 +763,7 @@ fn draw_tab(
             );
         }
     }
-    if doc.is_dirty() && !hovered {
+    if doc.is_dirty() && (!hovered || (!show_close && !doc.is_pinned())) {
         let dot = Rect::new(close.x + 5.0, close.y + 5.0, 6.0, 6.0);
         frame.rect_clipped(dot, 3.0, p.modified_dot, view);
     } else if doc.is_pinned() {
@@ -735,7 +774,7 @@ fn draw_tab(
         }
         let color = if on { p.text_muted } else { p.text_dim };
         icons::pin(frame, center(close), color, view);
-    } else if hovered || active {
+    } else if show_close && (hovered || active) {
         draw_tab_close(
             frame,
             p,
@@ -760,7 +799,7 @@ pub(in crate::view) fn file_name_color(
     doc: &winc_editor::Document,
     plain: Color,
 ) -> Color {
-    let change = doc.path.as_deref().and_then(|path| app.git.change_of(path));
+    let change = doc.path.as_deref().and_then(|path| app.file_change(path));
     change.map_or(plain, |change| git_color(&app.palette, change))
 }
 

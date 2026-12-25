@@ -283,8 +283,10 @@ impl App {
 
     /// 按钮 `id` 是否处于按下状态，等待松开后执行。
     pub(crate) fn bar_button_pressed(&self, id: BarButtonId) -> bool {
-        let press = self.pointer.deferred_press;
-        press.is_some_and(|(x, y)| self.bar_button_at(x, y) == Some(id))
+        let press = &self.pointer.deferred_press;
+        press
+            .as_ref()
+            .is_some_and(|p| self.bar_button_at(p.at.0, p.at.1) == Some(id))
     }
 
     /// 按钮 `id` 是否在松开时才执行。打开菜单的按钮按下时执行。
@@ -346,31 +348,52 @@ impl App {
         }
     }
 
-    /// 返回远程按钮的外观：打开着远端目录时图标使用正文色，连接断开或没有响应时使用提醒色。
+    /// 返回远程按钮的外观：连接着远端目录或文件时图标使用正文色，连接断开或没有响应时使用提醒色。
     fn remote_look(&self) -> ButtonLook {
-        let location = self.editor.root().and_then(winc_backend::locate);
-        let troubled = location.as_ref().is_some_and(|at| {
-            !winc_backend::remote::is_connected(&at.target)
-                || winc_backend::remote::is_stalled(&at.target)
-        });
         let p = &self.palette;
         let id = BarButtonId::Builtin(Action::RemoteConnect);
         ButtonLook {
-            color: match troubled {
-                true => Some(p.warning),
-                false => location.map(|_| p.text),
-            },
+            color: self.active_remote_target().map(|target| {
+                if Self::remote_troubled(&target) {
+                    p.warning
+                } else {
+                    p.text
+                }
+            }),
             pressed: self.overlays.menu_button == Some(MenuButton::Bar(id)),
             ..ButtonLook::plain(|f, at, _, color, clip| icons::remote(f, at, color, clip))
         }
     }
 
-    /// 返回远程按钮的提示：打开着远端目录时说明所在的主机和连接状态。
-    fn remote_tip(&self) -> Cow<'static, str> {
-        let Some(location) = self.editor.root().and_then(winc_backend::locate) else {
+    fn remote_troubled(target: &winc_backend::Target) -> bool {
+        !winc_backend::remote::is_connected(target) || winc_backend::remote::is_stalled(target)
+    }
+
+    /// 当前窗口连接的远端目标（优先打开的远端目录，其次当前活动远端文件）。
+    fn active_remote_target(&self) -> Option<winc_backend::Target> {
+        self.editor
+            .root()
+            .and_then(winc_backend::locate)
+            .or_else(|| {
+                self.editor
+                    .active()
+                    .and_then(|doc| doc.path.as_deref())
+                    .and_then(winc_backend::locate)
+            })
+            .map(|at| at.target)
+    }
+
+    /// 返回状态栏左侧远程主机胶囊的完整标记和异常状态（断开或无响应）。
+    pub(crate) fn remote_status_badge(&self) -> Option<(String, bool)> {
+        let target = self.active_remote_target()?;
+        Some((target.badge(), Self::remote_troubled(&target)))
+    }
+
+    /// 返回远程按钮的提示：打开着远端目录或文件时说明所在的主机和连接状态。
+    pub(crate) fn remote_tip(&self) -> Cow<'static, str> {
+        let Some(host) = self.active_remote_target() else {
             return t!("workspace-start-remote").into();
         };
-        let host = location.target;
         let disconnected = !winc_backend::remote::is_connected(&host);
         let stalled = !disconnected && winc_backend::remote::is_stalled(&host);
         if let Some(distro) = host.distro() {

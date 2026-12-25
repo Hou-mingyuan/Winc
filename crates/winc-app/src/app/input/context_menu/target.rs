@@ -5,8 +5,20 @@ use super::*;
 /// 菜单所作用的目标：右键点击的位置，或弹出菜单的按钮。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuTarget {
+    /// 菜单打开时的文档、预览提供者和选中项。
+    PreviewProviders(
+        DocumentId,
+        std::sync::Arc<[(Option<crate::app::plugins::file_pages::FilePage>, String)]>,
+        Option<usize>,
+    ),
+    /// 页面文字所在的标签和可选的输入框内容版本。
+    PageCopy(DocumentId, Option<u64>),
+    /// 插件页面下拉菜单的标签、标识、打开时的选项和选中项。
+    PageSelect(DocumentId, String, std::sync::Arc<[String]>, Option<u16>),
     /// 插件列表顶部的「添加插件」菜单。
     InstallPlugin,
+    /// 插件列表顶部的分类筛选菜单。
+    PluginCategory,
     /// 已安装的插件目录。
     Plugin(PathBuf),
     /// 社区插件列表中的一项。
@@ -23,6 +35,8 @@ pub enum MenuTarget {
     SearchDock(usize),
     /// 文件树下方大纲的标题行。
     OutlineHeader,
+    /// 文件树下方插件收缩栏的标题行。
+    SectionHeader,
     /// 文件树中的一项，`None` 表示空白处，即根目录。
     Tree(Option<PathBuf>),
     /// 标签栏中的一个标签。
@@ -69,7 +83,7 @@ pub enum MenuTarget {
     StartupView,
     /// 设置的 Git 页中的「拉取方式」。
     PullMode,
-    /// 设置的 AI 页中的「接口协议」。
+    /// 设置的 Git 页中的「接口协议」。
     AiProtocol,
     /// 设置页的「日志位置」。
     LogPlacement,
@@ -93,7 +107,7 @@ pub enum MenuTarget {
     Zoom,
     /// 设置的外观页中的「背景图片」。
     BackgroundImage,
-    /// 设置的 AI 页中的「提交信息提示词」。
+    /// 设置的 Git 页中的「提交信息提示词」。
     CommitPrompt,
     /// 设置的外观页中的「背景显示方式」。
     BackgroundFit,
@@ -169,6 +183,8 @@ pub enum MenuTarget {
     PluginOverflow,
     /// 标签栏最右端「⌄」弹出的标签列表。
     TabList,
+    /// 表格预览底栏左侧列表按钮弹出的全部工作表/数据表列表。
+    TableSheets,
     /// 编辑区有终端时标签栏的「+」弹出的菜单：新建文件、新建终端。
     NewTab,
     /// 右键点击标签栏「+」按钮：新建文件、打开文件/目录、最近打开的文件等。
@@ -226,8 +242,8 @@ pub enum MenuTarget {
     HistoryCommit(String),
     /// 日志详情（或比较）里改动的一个文件：文件列表里的下标和文件的路径。
     LogFile(usize, PathBuf),
-    /// 终端标签栏上的一个标签（编号）。
-    TerminalTab(u16),
+    /// 终端标签栏上的一个标签（编号），第二项为真时是竖向列表中拆分出的一个终端。
+    TerminalTab(u16, bool),
     /// 右键点着的终端编号和命令块编号，菜单打开后不随当前焦点改变。
     Terminal(u16, Option<u32>),
     /// 全局搜索结果里的一行：文件的路径和该文件中第几处匹配（`None` 是文件行），和

@@ -737,16 +737,21 @@ impl Hub {
         let server = self.servers.get_mut(key).filter(|s| !s.stopping)?;
         let edits = matches!(
             &request,
-            Request::Interactive(
-                InteractiveRequest::Execute(_)
-                    | InteractiveRequest::Actions { .. }
-                    | InteractiveRequest::ResolveAction(_)
-                    | InteractiveRequest::Rename { .. }
-            )
+            Request::Raw { .. }
+                | Request::Interactive(
+                    InteractiveRequest::Execute(_)
+                        | InteractiveRequest::Actions { .. }
+                        | InteractiveRequest::ResolveAction(_)
+                        | InteractiveRequest::Rename { .. }
+                )
         );
         let timeout = match &request {
-            Request::Interactive(
-                InteractiveRequest::Execute(_)
+            Request::Raw { .. }
+            | Request::Interactive(
+                InteractiveRequest::Format(_)
+                | InteractiveRequest::Actions { only: Some(_), .. }
+                | InteractiveRequest::ResolveAction(_)
+                | InteractiveRequest::Execute(_)
                 | InteractiveRequest::Rename { .. }
                 | InteractiveRequest::Diagnostics(_)
                 | InteractiveRequest::WorkspaceSymbols(_),
@@ -1138,8 +1143,8 @@ impl Hub {
 
 /// 在后台启动 `key` 的进程，事件到达时以 `wake` 唤醒事件循环。
 ///
-/// 服务器运行在根目录所在的主机上（见 [`winc_editor::shell::LspPlace`]），只在本机时由客户端
-/// 监视文件并告知服务器本进程号。
+/// 服务器运行在根目录所在的主机上（见 [`winc_editor::shell::LspPlace`]），只在本机时告知
+/// 服务器本进程号。文件由客户端监视，远端的文件在它所在的主机上监视。
 fn spawn(key: &ServerKey, wake: u64, launch: &Launch) -> Result<Client, String> {
     let proxy = launch.proxy.clone();
     let shell = launch.shell.clone();
@@ -1154,7 +1159,7 @@ fn spawn(key: &ServerKey, wake: u64, launch: &Launch) -> Result<Client, String> 
         uri,
         options: key.initialization_options(),
         settings: launch.settings.clone(),
-        watch: place.watches(),
+        remote: place.remote_files(),
         process_id: (place == winc_editor::shell::LspPlace::Local).then(std::process::id),
         initialize_timeout: launch.initialize_timeout,
     };

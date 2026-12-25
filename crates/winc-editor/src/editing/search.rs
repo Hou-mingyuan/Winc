@@ -76,6 +76,11 @@ impl TextSearch {
             .is_break()
     }
 
+    /// 依次访问匹配的字节范围，达到调用方的上限时停止。
+    pub fn visit(&self, text: &str, visitor: impl FnMut(usize, usize) -> ControlFlow<()>) {
+        let _ = self.0.find_all(text, visitor);
+    }
+
     /// 返回 `text` 里所有不重叠匹配的字节范围，从前到后。
     pub fn find_all(&self, text: &str) -> Vec<(usize, usize)> {
         let mut found = Vec::new();
@@ -846,7 +851,7 @@ impl Search {
         };
         let line_ending = doc.line_ending.as_str();
         let regex = matcher.template_regex();
-        let template = regex.map(|_| Replacement::new(&self.replacement, line_ending));
+        let template = regex.map(|regex| Replacement::new(&self.replacement, line_ending, regex));
         // 替换文字中的换行符按文档的换行符写入。
         let plain = normalize_newlines(&self.replacement, line_ending);
         let text = doc.text();

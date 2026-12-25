@@ -164,11 +164,12 @@ fn search_dialog_preview_horizontal_scrollbar_drags_to_scroll() {
 
     let scrolled = app
         .search_dialog
-        .preview_x
-        .expect("dragging preview scrollbar should update preview_x");
+        .preview
+        .x
+        .expect("dragging preview scrollbar should update the preview scroll");
     assert!(
         scrolled > preview.max * 0.5,
-        "expected preview_x near right end, got {scrolled} (max={})",
+        "expected the preview scroll near right end, got {scrolled} (max={})",
         preview.max
     );
 
@@ -360,6 +361,46 @@ fn split_pane_search_dialog_draw_does_not_reborrow_font_system() {
     app.search_dialog.engine.wait();
     app.poll_search_dialog(Instant::now());
     paint(&mut app);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clicking_outside_floating_search_dialog_closes_it_but_keeps_docked_panel() {
+    let dir = search_folder("search-dialog-outside-click");
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "needle alpha\n").unwrap();
+
+    let mut app = app_with(&dir, false);
+    app.open_path(&a);
+    paint(&mut app);
+
+    app.open_search_dialog();
+    paint(&mut app);
+    assert!(app.search_dialog.open);
+
+    // 点击浮窗内部保持打开。
+    let card = app.search_dialog_parts().card;
+    app.pointer.mouse = (card.x + 24.0, card.y + 44.0);
+    app.on_mouse_down(MouseButton::Left);
+    assert!(app.search_dialog.open);
+
+    // 点击浮窗外部区域关闭浮窗并将焦点交还编辑区。
+    let outside = (card.x - 20.0, app.layout.editor.y + 20.0);
+    assert!(!card.contains(outside.0, outside.1));
+    app.pointer.mouse = outside;
+    app.on_mouse_down(MouseButton::Left);
+    assert!(!app.search_dialog.open);
+    assert_eq!(app.focus, Focus::Editor);
+
+    // 停靠在底部面板后点击外部不会关闭停靠的搜索面板。
+    app.open_search_dialog();
+    app.dock_search_results();
+    paint(&mut app);
+    assert!(app.docked_search_shown());
+    app.pointer.mouse = (app.layout.editor.x + 20.0, app.layout.editor.y + 20.0);
+    app.on_mouse_down(MouseButton::Left);
+    assert!(app.docked_search_shown());
 
     std::fs::remove_dir_all(dir).unwrap();
 }

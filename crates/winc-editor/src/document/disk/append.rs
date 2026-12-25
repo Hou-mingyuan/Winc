@@ -32,6 +32,7 @@ pub(super) enum Appended {
         rope: Rope,
         len: u64,
         mtime: Option<Stamp>,
+        source: loaded::Source,
     },
     /// 行索引已经扩展好的大文件，换掉原来那份。
     Large {
@@ -54,14 +55,18 @@ impl Append {
                 bom,
             } => read_rope(path, rope, disk_len, bom),
             Append::Large(mut text) => {
-                if text.grow().is_none() || text.has_overlong_lines() {
+                let (_, metadata) = text.grow()?;
+                // 路径上已换成另一个文件（日志轮转）时，追加的内容属于被改名的旧文件，要整个重读。
+                let inode = |m: &Metadata| m.unix.map(|unix| (unix.dev, unix.ino));
+                let replaced = winc_backend::fs::metadata(path)
+                    .is_ok_and(|now| inode(&now) != inode(&metadata));
+                if replaced || text.has_overlong_lines() {
                     return None;
                 }
-                let metadata = winc_backend::fs::metadata(path).ok();
                 Some(Appended::Large {
                     text,
-                    len: metadata.map_or(0, |m| m.len),
-                    mtime: metadata.and_then(|m| m.modified),
+                    len: metadata.len,
+                    mtime: metadata.modified,
                 })
             }
         }
@@ -93,6 +98,7 @@ fn read_rope(path: &Path, mut rope: Rope, disk_len: u64, bom: u64) -> Option<App
     // 文件信息与随后各段的读取来自同一次打开。
     let opened = winc_backend::fs::open(path, 0).ok()?;
     let metadata = opened.metadata;
+    let source = loaded::Source::opened(&opened);
     let file = opened.into_handle();
     let (old, new) = (disk_len, metadata.len);
     if new <= old || new - old > MAX_APPEND || new > LARGE_FILE {
@@ -147,6 +153,7 @@ fn read_rope(path: &Path, mut rope: Rope, disk_len: u64, bom: u64) -> Option<App
         rope,
         len: old + complete as u64,
         mtime: metadata.modified,
+        source,
     })
 }
 
@@ -180,9 +187,16 @@ impl Document {
         // 最后一行可能变长，其列索引不再可用。
         self.whole.forget();
         match appended {
-            Appended::Rope { rope, len, mtime } => {
+            Appended::Rope {
+                rope,
+                len,
+                mtime,
+                source,
+            } => {
                 self.text = Content::Rope(rope);
                 (self.disk_len, self.disk_mtime) = (len, mtime);
+                // 文件可能被重命名替换，来源须与读到追加内容的那次打开一致。
+                self.source = Some(source);
                 self.appended_rope(line);
             }
             // 大文件：原文留在磁盘上，换上行索引向后扩展过的那份。
