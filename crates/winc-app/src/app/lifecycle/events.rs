@@ -338,6 +338,11 @@ impl ApplicationHandler<UserEvent> for App {
         }
         #[cfg(not(target_os = "macos"))]
         window.set_visible(true);
+        // X11 上有的窗口管理器忽略窗口显示之前的最大化请求，显示之后再请求一次。
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if frame.is_some_and(|(frame, _)| frame.maximized) {
+            window.set_maximized(true);
+        }
         if std::mem::take(&mut self.opening.fullscreen) {
             self.enter_fullscreen();
         }
@@ -830,7 +835,7 @@ impl App {
             }
             UserEvent::GitUndoCommit => self.undo_last_commit(),
             UserEvent::ReplaceAllConfirmed(total) => self.replace_all_confirmed(total),
-            UserEvent::RunApproved(config) => self.approved_run(*config),
+            UserEvent::RunApproved(plan) => self.approved_run(plan.0, plan.1),
             UserEvent::Debug => self.poll_debug(),
             UserEvent::DebugApproved(entry) => self.approved_debug(*entry),
             UserEvent::DebugDrafted(drafted) => self.debug_drafted(&drafted),
@@ -895,11 +900,7 @@ impl App {
             UserEvent::FileDrag(drag) => match drag {
                 crate::windows::FileDrag::Hovered => self.hover_file(),
                 crate::windows::FileDrag::Cancelled => self.end_file_hover(),
-                crate::windows::FileDrag::Dropped(paths) => {
-                    for path in &paths {
-                        self.drop_file(path);
-                    }
-                }
+                crate::windows::FileDrag::Dropped(paths, at) => self.drop_files(&paths, at),
             },
             #[cfg(windows)]
             UserEvent::TitleBarNewFile => {
@@ -928,6 +929,7 @@ impl App {
             | UserEvent::PluginsLoaded(..)
             | UserEvent::PluginOperation(..)
             | UserEvent::PluginFsOperation(..)
+            | UserEvent::OfficialPlugin(..)
             | UserEvent::RefreshPlugins => {}
             UserEvent::PluginRootEntries(entries) => self.receive_plugin_root(*entries),
             UserEvent::PluginLargeSelection(selection) => {
@@ -1144,6 +1146,7 @@ impl App {
         let copying = self.copy_tick(now);
         earliest(&mut wake, copying);
         earliest(&mut wake, self.code_tick(now));
+        earliest(&mut wake, self.picker_source_tick(now));
         if self.git_trust_due() {
             self.check_git_trust();
         }
@@ -1317,13 +1320,14 @@ impl App {
 
     /// 在事件循环结束前收尾：等待后台保存完成，停止格式化，补写同意退出后的修改，记录会话状态。
     pub(crate) fn prepare_exit(&mut self) {
+        self.overlays.picker.source = None;
         self.stop_code_plugins();
         self.wait_for_saves();
         self.cancel_all_formatting();
         // 同意退出后不再定时写备份，但其他窗口仍在询问期间本窗口的文档可能再被修改，因此按当前
         // 内容再写一次备份，使下次启动恢复最新内容。未经询问直接退出时（未保存的内容均已有
         // 备份，或系统注销、关机）同样按当前内容写一次，不丢失最近的修改。
-        if self.backup_pending() {
+        if self.backup.job.is_some() || self.backup_pending() {
             self.back_up_for_quit();
         }
         self.remember_window();

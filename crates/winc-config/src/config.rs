@@ -32,7 +32,7 @@ pub use display::{
     BackgroundFit, BracketGuides, CursorStyle, RenderWhitespace, SmoothCaret, SplitPosition,
     TextWidth,
 };
-pub use fields::set_settings_sections;
+pub use fields::add_settings_sections;
 pub use plugins::plugins_dir;
 pub use remote_host::{ForwardPort, RemoteHost};
 pub use transfer::{Imported, export_config, import_config};
@@ -588,11 +588,12 @@ pub struct Config {
     ///
     /// 没写的语言自动选择工具，值为 [`NO_TOOL`] 的语言不修复。
     pub fix_commands: BTreeMap<String, String>,
-    /// 是否启用语言服务器模块（为打开的文件提供语言服务器），默认为否。
+    /// 是否启用语言服务器。没有写明时，有插件或设置提供服务器即启用。
     pub lsp_enabled: Option<bool>,
     /// 是否启用插件模块，默认为否。
     pub plugins_enabled: Option<bool>,
-    /// 是否启用调试模块，默认为否。调试在终端中运行程序，须同时启用终端模块。
+    /// 是否启用调试。没有写明时，有插件或设置提供调试适配器即启用。调试在终端中运行程序，须同时启用
+    /// 终端模块。
     pub debug_enabled: Option<bool>,
     /// 各调试适配器在本机的命令，键是调试配置中 `type` 的值。
     pub debug_adapters: BTreeMap<String, String>,
@@ -1257,9 +1258,18 @@ impl Config {
             let old = old.and_then(Json::as_object);
             // 没有修改、新位置上也没有的项按从旧位置读入的值写出。
             let moved = |field: &Field| {
-                let root = root.filter(|_| !changed(field))?;
-                moved_from(root, name, field.key)?;
-                (field.write)(self)
+                let old = moved_from(root?, name, field.key)?;
+                if changed(field) {
+                    return None;
+                }
+                let mut disk = Config::default();
+                (field.read)(
+                    &mut disk,
+                    old,
+                    field.key,
+                    &mut problem::Pending::default().root(),
+                );
+                Some((field.write)(&disk).unwrap_or_else(|| old.clone()))
             };
             let mut items: Vec<(&str, Json)> = fields
                 .iter()
@@ -1370,6 +1380,7 @@ impl Config {
         self.ai_api_key.is_some()
             || !self.ai_headers.is_empty()
             || self.network_proxy.is_some()
+            || !self.remote_env.is_empty()
             || command_env(&self.lsp_commands)
             || self.lsp_servers.values().any(|server| {
                 !server.env.is_empty()
