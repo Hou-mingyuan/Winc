@@ -28,7 +28,56 @@ pub(in crate::app) fn ref_name_field() -> TextField {
     TextField::with_filter(|c| !c.is_whitespace() && !"~^:?*[\\".contains(c))
 }
 
+/// 以文档标识而非标签下标保存查找条。拆分视图绘制时临时切换文档，只移动状态，不复制匹配。
+#[derive(Default)]
+pub(in crate::app) struct FindSessions {
+    owner: Option<DocumentId>,
+    parked: std::collections::HashMap<DocumentId, (FindBar, Search)>,
+}
+
 impl App {
+    pub(in crate::app) fn sync_document_find(&mut self) {
+        let active = self.editor.active().map(|doc| doc.id);
+        let bars = &mut self.bars;
+        let sessions = &mut bars.sessions;
+        if sessions.owner == active {
+            return;
+        }
+        let previous = std::mem::replace(&mut sessions.owner, active);
+        let next = active.and_then(|id| sessions.parked.remove(&id));
+        let keep = previous.filter(|_| {
+            bars.find.open || !bars.search.query.is_empty() || !bars.search.replacement.is_empty()
+        });
+        // 未用过查找的文档之间切换（包括绘制后台窗格）无需创建输入框。
+        if keep.is_none() && next.is_none() {
+            return;
+        }
+        let fresh = next.is_none();
+        let (mut find, search) = next.unwrap_or_default();
+        find.input.take_history_from(&mut bars.find.input);
+        let old_find = std::mem::replace(&mut bars.find, find);
+        let old_search = std::mem::replace(&mut bars.search, search);
+        if let Some(id) = keep {
+            sessions.parked.insert(id, (old_find, old_search));
+        }
+        if fresh {
+            self.restore_find_options();
+        }
+    }
+
+    pub(in crate::app) fn forget_document_find(&mut self, id: DocumentId) {
+        if self.bars.sessions.owner == Some(id) {
+            self.sync_document_find();
+        }
+        self.bars.sessions.parked.remove(&id);
+    }
+
+    fn restore_find_options(&mut self) {
+        self.bars.search.case_sensitive = self.state.search_case_sensitive;
+        self.bars.search.whole_word = self.state.search_whole_word;
+        self.bars.search.regex = self.state.search_regex;
+    }
+
     /// 打开查找条。
     ///
     /// `replace` 为 `true` 时同时展开替换；此时如果已有查找内容，焦点直接放到替换输入框。
@@ -40,6 +89,7 @@ impl App {
     /// 打开查找条：`seed` 为真时预填选中的文字或光标下的词（见 [`Self::search_seed`]），否则
     /// 清空查找内容，打开时不查找。
     pub(in crate::app) fn open_find(&mut self, replace: bool, seed: bool) {
+        self.sync_document_find();
         // 差异中查找该侧的文字，不为此打开右侧的文件（见 `update_diff_find`）。只读的差异快照
         // 不能替换，按只查找打开。
         let snapshot = self.diff_active() || self.combined_active();
@@ -56,6 +106,10 @@ impl App {
         }
         self.finish_name_input();
         self.sync_search_history_fields();
+        if self.bars.find.vim_highlighted {
+            self.bars.find.vim_highlighted = false;
+            self.restore_find_options();
+        }
 
         let mut start = None;
         if !seed {
@@ -68,6 +122,12 @@ impl App {
             self.bars.find.input.set_text(&seed);
             self.bars.search.query = seed;
         } else {
+            if self.bars.search.query.is_empty()
+                && let Some(last) = self.state.search_history.first()
+            {
+                self.bars.find.input.set_text(last);
+                self.bars.search.query.clone_from(last);
+            }
             // 全选已有的查找内容，后续键入会直接替换该内容。
             self.bars.find.input.select_all();
         }
@@ -360,13 +420,6 @@ impl App {
         if !self.bars.find.filter_lines {
             return;
         }
-        // 切换标签后，其他文档取消筛选，只筛选当前文档。
-        let active = self.editor.active;
-        for (i, doc) in self.editor.documents.iter_mut().enumerate() {
-            if Some(i) != active && doc.folds().is_filtered() {
-                doc.filter_lines(None, 0);
-            }
-        }
         let Some(doc) = self.editor.active().filter(|d| d.shows_text()) else {
             return;
         };
@@ -443,6 +496,15 @@ impl App {
             button,
             SearchButton::Case | SearchButton::Word | SearchButton::Regex
         ) {
+            if self.bars.find.vim.is_none() {
+                self.bars.find.vim_highlighted = false;
+                let (case, word, regex) = (
+                    self.bars.search.case_sensitive,
+                    self.bars.search.whole_word,
+                    self.bars.search.regex,
+                );
+                self.remember_search_options(case, word, regex);
+            }
             // 计数或填充窗口期间选区尚未移动，沿用等待中的跳转起点。
             if self.bars.find.pending_jump.is_some() {
                 self.bars.find.filter_key = None;
@@ -975,6 +1037,8 @@ pub struct FindBar {
     /// 查找条由 Vim 的 `/`、`?` 打开时的查找方向和打开时的大小写选项：回车时把查找内容交给
     /// Vim 查找，`Esc` 时放弃（见 `App::vim_open_find`）。
     pub(in crate::app) vim: Option<crate::app::vim::VimFind>,
+    /// 查找条当前的选项是最近一次 Vim `/`、`?` 搜索写入的，下次打开普通查找条时恢复用户的常态选项。
+    pub(in crate::app) vim_highlighted: bool,
 }
 
 impl Default for FindBar {
@@ -990,6 +1054,43 @@ impl Default for FindBar {
             replace_input: TextField::multiline().keeping_tabs(),
             field_lines: (1, 1),
             vim: None,
+            vim_highlighted: false,
         }
+    }
+}
+
+impl App {
+    /// 将保存的选项同步到各个搜索入口，保留 Vim 和侧栏的临时选项。
+    pub(in crate::app) fn apply_saved_search_options(&mut self) {
+        let (case, word, regex) = (
+            self.state.search_case_sensitive,
+            self.state.search_whole_word,
+            self.state.search_regex,
+        );
+        if !self.bars.find.vim_highlighted && self.bars.find.vim.is_none() {
+            self.restore_find_options();
+        }
+        if self.panels.global.saved_options.is_none() {
+            (
+                self.panels.global.case_sensitive,
+                self.panels.global.whole_word,
+                self.panels.global.regex,
+            ) = (case, word, regex);
+        }
+        (
+            self.search_dialog.case_sensitive,
+            self.search_dialog.whole_word,
+            self.search_dialog.regex,
+        ) = (case, word, regex);
+    }
+
+    /// 记住用户手动切换的搜索选项，跨重启保留，并同步到其余未处于临时覆盖态的搜索入口。
+    pub(in crate::app) fn remember_search_options(&mut self, case: bool, word: bool, regex: bool) {
+        self.update_state(move |state| {
+            state.search_case_sensitive = case;
+            state.search_whole_word = word;
+            state.search_regex = regex;
+        });
+        self.apply_saved_search_options();
     }
 }

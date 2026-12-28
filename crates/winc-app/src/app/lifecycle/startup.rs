@@ -217,6 +217,7 @@ impl App {
             snippet: None,
             vim: None,
             bars: crate::app::editor::InputBars {
+                sessions: Default::default(),
                 search: Search::default(),
                 find: Default::default(),
                 goto_input: None,
@@ -303,6 +304,9 @@ impl App {
                 handoff: None,
             },
         };
+        app.apply_saved_search_options();
+        app.apply_encoding_settings();
+        app.apply_hidden_files();
         if app.config.vim_enabled == Some(true) {
             app.vim_apply_config();
         }

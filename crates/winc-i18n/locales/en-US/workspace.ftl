@@ -31,6 +31,7 @@ workspace-sidebar-search = Search
 workspace-outline-title = Outline
 workspace-outline-show = Show Outline
 workspace-open-editors = Open Editors
+workspace-show-hidden-files = Show Hidden Files
 workspace-aux-move-bottom = Move to Terminal
 workspace-aux-move-right = Move to Right Panel
 workspace-aux-show-bottom = Show Terminal
@@ -160,6 +161,7 @@ workspace-search-empty = Type to find in files
 workspace-search-no-folder = Open a folder to search all of its files
 workspace-search-hint-select = Select
 workspace-search-hint-open = Open
+workspace-search-text-matches = Text search · { $summary }
 workspace-search-summary = { $total ->
         [one] { $total }{ $more } result
        *[other] { $total }{ $more } results
