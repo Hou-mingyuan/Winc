@@ -233,6 +233,7 @@ cmd-format-selection = Format Selection
 cmd-fix = Fix Problems
 cmd-compare-with-clipboard = Compare with Clipboard
 cmd-compare-with-saved = Compare with Saved Version
+cmd-compare-open-tabs = Compare Open Tabs
 cmd-find = Find
 cmd-replace = Replace
 cmd-find-next = Find Next
@@ -540,7 +541,7 @@ cmd-cli-plugin-import-converted =
 ## Keyboard Shortcuts page: command scopes and groups
 
 cmd-when-editor = Editor
-cmd-when-markdown = Markdown preview
+cmd-when-markdown = Markdown editing
 cmd-when-editor-or-find = Editor, Find Bar
 cmd-when-replace-input = Replace Field
 cmd-when-panel = Search View

@@ -89,6 +89,17 @@ editor-symbol-heading = Heading
 editor-symbol-section = Section
 editor-definition-no-name = No name to look up at the cursor
 editor-no-link = No link at the cursor
+editor-call-hierarchy = Call Hierarchy
+editor-call-incoming = Callers
+editor-call-outgoing = Callees
+editor-call-loading = Loading…
+editor-call-none = No callable symbol at the cursor
+editor-call-failed = Could not load the call hierarchy
+editor-call-expired = Out of date, run again
+editor-call-retry = Expand to retry
+editor-call-recursive = Recursive
+editor-call-no-callers = No callers
+editor-call-no-callees = No callees
 editor-references-waiting = Finding references… · Esc Cancel
 editor-references-timeout = Finding references timed out
 editor-references-disconnected = Language server disconnected
@@ -135,7 +146,7 @@ editor-places-bookmarks-count = { $count ->
         [one] { $count } bookmark
        *[other] { $count } bookmarks
     }
-editor-places-jump-history-count = { $count ->
+editor-places-location-count = { $count ->
         [one] { $count } location
        *[other] { $count } locations
     }
@@ -205,6 +216,8 @@ editor-remote-path-unavailable = Could not expand $PATH on the remote host
 editor-moved-while-saving = The file was moved while it was being saved
 editor-large-cannot-compare = The file is too large to compare
 editor-compare-no-text = This tab has no text to compare
+editor-compare-no-other-tab = No other text tab is available to compare
+editor-compare-invalid-tabs = Select two text tabs to compare
 editor-compare-clipboard-empty = The clipboard has no text
 editor-compare-changed = The files changed after they were compared. The comparison was refreshed.
 editor-compare-copy-edited = The file was edited after the copy. Undo it in the file’s tab.
@@ -278,6 +291,7 @@ editor-vim-register-empty = Register { $name } is empty
 editor-vim-register-read-only = Register { $name } can’t be written
 editor-vim-not-found = Pattern not found
 editor-vim-bad-pattern = Unsupported item at character { $column } of the pattern
+editor-vim-no-symbols = The language server hasn’t provided functions or types for this file yet
 editor-vim-no-search = No previous search
 editor-vim-no-mark = Mark { $name } is not set
 editor-vim-bad-command = Not an editor command

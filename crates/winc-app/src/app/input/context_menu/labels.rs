@@ -34,6 +34,9 @@ impl App {
                     Some(MenuTarget::PageSelect(_, _, options, ..)) => {
                         MenuLabel::plain(options.get(i).map_or("", String::as_str))
                     }
+                    Some(MenuTarget::PageCopy(_, _, items)) => {
+                        MenuLabel::plain(items.get(i).map_or("", |(_, text)| text.as_str()))
+                    }
                     Some(MenuTarget::PluginNotes(menu)) => MenuLabel::plain(menu.title(i)),
                     _ => MenuLabel::plain(""),
                 }
@@ -148,7 +151,10 @@ impl App {
             // 块把手菜单里的各项：标题随操作而定。
             MenuCommand::MarkdownBlock(op) => MenuLabel::plain(op.label()),
             MenuCommand::GroupFolder(i, j) => self.group_folder_label(i, j),
-            MenuCommand::ShowTab(i) | MenuCommand::CompareWithTab(i) => self.tab_list_label(i),
+            MenuCommand::ShowTab(i) => self.tab_list_label(i),
+            MenuCommand::CompareWithTab(id) => self
+                .tab_index(id)
+                .map_or_else(|| MenuLabel::plain(""), |i| self.tab_list_label(i)),
             MenuCommand::ShowTableSheet(i) => {
                 let name = self
                     .active_table()
@@ -162,8 +168,8 @@ impl App {
                     MenuLabel::plain(name)
                 }
             }
-            MenuCommand::CompareWithActive => {
-                let name = self.editor.active().map(|doc| doc.name().into_owned());
+            MenuCommand::CompareWithActive(id) => {
+                let name = self.editor.document(id).map(|doc| doc.name().into_owned());
                 let name = name.unwrap_or_default();
                 MenuLabel::plain(&t!("menu-compare-with-tab", name = name))
             }
@@ -265,20 +271,17 @@ impl App {
                 MenuLabel::plain(key)
             }
             MenuCommand::PickSearchHistory(i) => {
-                let title = self
-                    .state
-                    .search_history
-                    .get(i)
-                    .map(|q| {
-                        let single: String =
-                            q.chars().map(|c| if c == '\n' { '↵' } else { c }).collect();
-                        if single.chars().count() > 48 {
-                            format!("{}…", single.chars().take(48).collect::<String>())
-                        } else {
-                            single
-                        }
-                    })
-                    .unwrap_or_default();
+                let target = self.overlays.context_menu.as_ref().map(|menu| &menu.target);
+                let Some(MenuTarget::SearchHistory(_, queries)) = target else {
+                    return MenuLabel::plain("");
+                };
+                let query = queries.get(i).map_or("", String::as_str);
+                let text = crate::field::single_line(query);
+                let mut chars = text.chars();
+                let mut title: String = chars.by_ref().take(48).collect();
+                if chars.next().is_some() {
+                    title.push('…');
+                }
                 MenuLabel {
                     title,
                     subtitle: None,
@@ -550,6 +553,10 @@ impl App {
             MenuCommand::GitBranch(BranchOp::ToggleFavorite, i) => match self.git.branches.get(i) {
                 Some(b) if self.is_favorite_branch(b) => t!("git-branch-unfavorite").to_owned(),
                 _ => t!("git-branch-favorite").to_owned(),
+            },
+            MenuCommand::GitBranch(BranchOp::ToggleLogTrunk, i) => match self.git.branches.get(i) {
+                Some(b) if self.is_log_trunk_branch(b) => t!("git-branch-unpin-trunk").to_owned(),
+                _ => t!("git-branch-pin-trunk").to_owned(),
             },
             MenuCommand::GitContinue | MenuCommand::GitAbort => {
                 use winc_editor::git::Operation;

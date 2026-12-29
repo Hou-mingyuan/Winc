@@ -268,6 +268,9 @@ fn delete_from_the_tree_closes_clean_tabs_and_keeps_dirty_ones() {
 /// 标签菜单的「保存」写右键点击的标签，不切换活动标签；点在多选的标签上时保存选中的各个。
 #[test]
 fn the_tab_menu_saves_the_clicked_tab_or_the_selection() {
+    use crate::app::input::keyboard::PendingChord;
+    use winit::keyboard::{Key, KeyCode, PhysicalKey};
+
     let dir = search_folder("ctx-tab-save");
     let mut app = app_with(&dir.join("src/main.rs"), false);
     let target = app.editor.active().unwrap().id;
@@ -280,20 +283,32 @@ fn the_tab_menu_saves_the_clicked_tab_or_the_selection() {
         }
     };
     let dirty = |app: &App| [target, active].map(|id| app.editor.document(id).unwrap().is_dirty());
-    let save = |app: &mut App| {
+    let open = |app: &mut App| {
         app.open_context_menu(MenuTarget::Tab(target), (20.0, 20.0));
         shoot_if_asked(app, "tab-context-save");
-        app.run_menu_command(MenuCommand::Save);
     };
 
     edit_both(&mut app);
-    save(&mut app);
+    let first = winc_keymap::parse_spec("ctrl+k").unwrap().0;
+    app.input.pending_chord = Some(PendingChord::new(first, app.focus));
+    open(&mut app);
+    app.pointer.modifiers = command_modifiers();
+    let stroke = MenuCommand::Save.shortcut(winc_keymap::Context::Other);
+    let key = PhysicalKey::Code(KeyCode::KeyS);
+    assert!(app.popup_key(&Key::Character("s".into()), key, stroke, false));
+    // 保存后的 Ctrl+W 不能接上先前的 Ctrl+K，误关全部标签。
+    assert!(app.pending_stroke().is_none());
+    // 菜单关闭后，长按保存不能再写活动标签。
+    assert!(app.input.menu_repeat(key, true));
+    assert!(!app.input.menu_repeat(key, false));
+    app.pointer.modifiers = Default::default();
     assert_eq!(dirty(&app), [false, true]);
     assert_eq!(app.editor.active().unwrap().id, active);
 
     edit_both(&mut app);
     app.tabs.marked = vec![target, active];
-    save(&mut app);
+    open(&mut app);
+    app.run_menu_command(MenuCommand::Save);
     assert_eq!(dirty(&app), [false, false]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -535,11 +550,51 @@ fn compare_selected_tabs_uses_unsaved_text_in_tab_order() {
     let right = app.editor.active().unwrap().id;
     app.tabs.marked = vec![right, left];
     app.open_context_menu(MenuTarget::Tab(left), (350.0, 24.0));
-    assert!(menu_commands(&app).contains(&(MenuCommand::CompareFiles, true)));
-    app.run_menu_command(MenuCommand::CompareFiles);
+    let compare = MenuCommand::CompareSelectedTabs([left, right]);
+    assert!(menu_commands(&app).contains(&(compare, true)));
+    app.tabs.marked.clear();
+    app.run_menu_command(compare);
     app.poll_file_compares();
     let diff = app.editor.active().unwrap().diff.as_ref().unwrap();
     assert!(diff.old.text.to_string().starts_with("left edit"));
     assert!(diff.new.text.to_string().starts_with("right edit"));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 重名时由用户选取比较对象。菜单打开后标签位置变化也不能比较到另一个文件。
+#[test]
+fn compare_open_tabs_keeps_the_chosen_document_when_tabs_shift() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = blank_app(false);
+    for name in ["old", "base", "current"] {
+        let folder = dir.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("config.toml");
+        std::fs::write(&file, name).unwrap();
+        app.open_path(&file);
+    }
+    let base = app.editor.tabs()[1].id;
+    app.run_action(Action::CompareOpenTabs);
+    let choose = MenuCommand::CompareWithTab(base);
+    assert!(menu_commands(&app).contains(&(choose, true)));
+    app.editor.close(0);
+    // 路径在菜单打开后被替换。即使链接目标的内容相同，复制改动也只能写入选中的文档。
+    #[cfg(unix)]
+    {
+        let path = dir.path().join("base/config.toml");
+        let moved = dir.path().join("old/config.toml");
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, path).unwrap();
+    }
+    app.run_menu_command(choose);
+    app.poll_file_compares();
+    let diff = app.editor.active().unwrap().diff.as_ref().unwrap();
+    assert_eq!(diff.old.text, "base");
+    assert_eq!(diff.new.text, "current");
+    app.go_to_hunk(0);
+    assert!(app.run_action(Action::DiffCopyToLeft));
+    assert_eq!(
+        app.editor.document(base).unwrap().text().rope().unwrap(),
+        "current"
+    );
 }

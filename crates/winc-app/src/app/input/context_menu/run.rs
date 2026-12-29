@@ -55,12 +55,17 @@ impl App {
         }
 
         match menu.target {
-            MenuTarget::PageCopy(doc, field) => {
-                if command == MenuCommand::Copy
-                    && self.page_visible(doc)
-                    && self.page_copy_target(doc) == Some(MenuTarget::PageCopy(doc, field))
+            MenuTarget::PageCopy(doc, field, items) => {
+                if self.page_visible(doc)
+                    && let target = MenuTarget::PageCopy(doc, field, items.clone())
+                    && self.page_copy_target(doc) == Some(target)
                 {
-                    if field.is_some() {
+                    if let MenuCommand::PageOption(i) = command {
+                        if let Some((id, _)) = items.get(i) {
+                            self.run_page_selection_item(doc, id.clone());
+                        }
+                    } else if command != MenuCommand::Copy {
+                    } else if field.is_some() {
                         self.copy_field(false);
                     } else {
                         self.page_text_action(doc, false);
@@ -102,7 +107,13 @@ impl App {
                 self.ask_delete_all(paths, false);
             }
             MenuTarget::Tree(path) => self.run_tree_command(command, path),
-            MenuTarget::Tab(id) => self.run_tab_command(command, id),
+            MenuTarget::Tab(id) | MenuTarget::CompareTabs(id, _) => match command {
+                MenuCommand::CompareSelectedTabs(pair) => self.compare_tabs(pair),
+                MenuCommand::CompareWithActive(base) | MenuCommand::CompareWithTab(base) => {
+                    self.compare_tabs([base, id]);
+                }
+                _ => self.run_tab_command(command, id),
+            },
             MenuTarget::CommitFile(root, paths) => {
                 self.run_commit_file_command(command, root, paths)
             }
@@ -247,7 +258,7 @@ impl App {
                 }
                 MenuCommand::CopyImage => {
                     if let Some(path) = self.preview.markdown.menu_picture.take() {
-                        self.copy_image_file(path);
+                        self.copy_markdown_image(path);
                     }
                 }
                 _ => {}
@@ -375,6 +386,24 @@ impl App {
                     }
                 }
                 MenuCommand::CloseFolder | MenuCommand::CloseProject => self.close_folder(),
+                _ => {}
+            },
+            MenuTarget::AddDebugLanguage => {
+                if let MenuCommand::Language(i) = command
+                    && let Some(&language) = self.editor.languages().get(i)
+                {
+                    self.settings_add_debug_language(language.id);
+                }
+            }
+            MenuTarget::DebugLanguage(id) => match command {
+                MenuCommand::Debugger(choice) => self.settings_set_debugger(id, choice),
+                MenuCommand::ToolDisable => {
+                    self.settings_set_debugger(id, Some(winc_config::NO_TOOL))
+                }
+                MenuCommand::ToolRemove => self.settings_set_debugger(id, None),
+                MenuCommand::AddDebugAdapter => {
+                    self.settings_start_editing(Setting::DebugLanguage(id))
+                }
                 _ => {}
             },
             MenuTarget::AddLanguage(task) => {
@@ -522,6 +551,11 @@ impl App {
                     self.set_startup_view(choice);
                 }
             }
+            MenuTarget::ToolMode(setting) => {
+                if let MenuCommand::ToolMode(mode) = command {
+                    self.set_tool_mode(setting, mode);
+                }
+            }
             MenuTarget::PullMode => {
                 if let MenuCommand::PullMode(i) = command
                     && let Some(&choice) = winc_config::PullMode::ALL.get(i)
@@ -589,6 +623,16 @@ impl App {
                 self.config.default_language = language.map(|language| language.id.to_owned());
                 self.save_config();
                 self.request_redraw();
+            }
+            MenuTarget::MarkdownDefaultView => {
+                if let MenuCommand::MarkdownDefaultView(view) = command
+                    && self.config.markdown_default_view != view
+                {
+                    let mut config = self.config.clone();
+                    config.markdown_default_view = view;
+                    self.adopt_config(config);
+                    self.save_config();
+                }
             }
             MenuTarget::SplitPreviewPosition => {
                 if let MenuCommand::SplitPreviewPosition(position) = command {
@@ -685,7 +729,7 @@ impl App {
                 }
             }
             MenuTarget::Font(setting) => match command {
-                MenuCommand::FontDefault => self.settings_choose_font(setting, None),
+                MenuCommand::FontDefault => self.settings_commit_font(setting, None),
                 MenuCommand::Font(i) => {
                     if let Some(family) = cpui_render::installed_fonts().get(i) {
                         self.settings_choose_primary_font(setting, &family.name);
@@ -850,8 +894,12 @@ impl App {
                 MenuCommand::RunEdit => self.edit_run_configs(),
                 _ => {}
             },
-            MenuTarget::SearchHistory(global) => match command {
-                MenuCommand::PickSearchHistory(i) => self.pick_search_history(global, i),
+            MenuTarget::SearchHistory(source, queries) => match command {
+                MenuCommand::PickSearchHistory(i) => {
+                    if let Some(query) = queries.get(i) {
+                        self.pick_search_history(source, query);
+                    }
+                }
                 MenuCommand::ClearSearchHistory => self.clear_search_history(),
                 _ => {}
             },
@@ -1159,6 +1207,7 @@ impl App {
                 }
             }
             MenuCommand::FindReferences => self.find_references(),
+            MenuCommand::CallHierarchy => self.show_call_hierarchy(),
             MenuCommand::FindInFiles => {
                 self.run_action(Action::FindInFiles);
             }
@@ -1223,13 +1272,6 @@ impl App {
             MenuCommand::Save => self.save_tab(id, false),
             MenuCommand::SaveAs => self.pick(Pick::SaveAs(id)),
             MenuCommand::Rename => self.open_tab_rename(id),
-            MenuCommand::CompareFiles => {
-                if let [left, right] = targets.as_slice() {
-                    self.compare_with_tab(*left, docs[*right].id);
-                }
-            }
-            MenuCommand::CompareWithActive => self.compare_with_active(id),
-            MenuCommand::CompareWithTab(i) => self.compare_with_tab(i, id),
             MenuCommand::FileHistory => {
                 if let Some(path) = path {
                     self.git_file_history(&path);

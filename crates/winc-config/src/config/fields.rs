@@ -311,6 +311,7 @@ const TREE: &[Field] = &[
     bool_field!("previewOnClick", preview_on_click),
     bool_field!("autoReveal", tree_auto_reveal),
     bool_field!("showDetails", tree_show_details),
+    bool_field!("showGitStatus", tree_show_git_status),
     bool_field!("stickyScroll", tree_sticky_scroll),
     bool_field!("showIndentGuides", tree_show_indent_guides),
     path_separator_field!("copyPathSeparator", copy_path_separator),
@@ -340,83 +341,6 @@ const TREE: &[Field] = &[
     },
 ];
 
-/// `markdown` 一节。
-const MARKDOWN: &[Field] = &[
-    Field {
-        key: "splitPreviewPosition",
-        hint: Hint::String,
-        read: |config, value, name, problems| {
-            config.split_preview_position = match value.as_str() {
-                Some("right") => Some(SplitPosition::Right),
-                Some("left") => Some(SplitPosition::Left),
-                Some("bottom") => Some(SplitPosition::Bottom),
-                Some("top") => Some(SplitPosition::Top),
-                _ => {
-                    problems.push(t!("config-split-preview-position-invalid", name = name));
-                    None
-                }
-            };
-        },
-        write: |config| {
-            let value = match config.split_preview_position? {
-                SplitPosition::Right => "right",
-                SplitPosition::Left => "left",
-                SplitPosition::Bottom => "bottom",
-                SplitPosition::Top => "top",
-            };
-            Some(Json::String(value.into()))
-        },
-    },
-    bool_field!("remoteImages", markdown_remote_images),
-    string_field!("font", markdown_font),
-    Field {
-        key: "size",
-        hint: Hint::Number,
-        read: |config, value, name, problems| {
-            let label = t!("config-label-font-size");
-            config.markdown_size =
-                read_number(value, name, Config::EDITOR_SIZE_RANGE, label, problems)
-        },
-        write: |config| config.markdown_size.map(number),
-    },
-    bool_field!("lineNumbers", markdown_line_numbers),
-    bool_field!("strictLineBreaks", markdown_strict_breaks),
-    bool_field!("frontVertical", markdown_front_vertical),
-    bool_field!("outline", markdown_outline),
-    bool_field!("numberHeadings", markdown_number_headings),
-    bool_field!("drag", markdown_drag),
-    bool_field!("shortcuts", markdown_shortcuts),
-    bool_field!("focusMode", markdown_focus),
-    bool_field!("typewriterMode", markdown_typewriter),
-    bool_field!("selectionToolbar", markdown_selection_toolbar),
-    string_field!("imageFolder", markdown_image_folder),
-    string_field!("imageName", markdown_image_name),
-    Field {
-        key: "textWidth",
-        hint: Hint::String,
-        read: |config, value, name, problems| {
-            config.markdown_text_width = match value.as_str() {
-                Some("standard") => Some(TextWidth::Standard),
-                Some("wide") => Some(TextWidth::Wide),
-                Some("full") => Some(TextWidth::Full),
-                _ => {
-                    problems.push(t!("config-text-width-invalid", name = name));
-                    None
-                }
-            };
-        },
-        write: |config| {
-            let value = match config.markdown_text_width? {
-                TextWidth::Standard => "standard",
-                TextWidth::Wide => "wide",
-                TextWidth::Full => "full",
-            };
-            Some(Json::String(value.into()))
-        },
-    },
-    bool_field!("fitTablesToTextWidth", markdown_fit_tables),
-];
-
 /// `latex` 一节。
 const LATEX: &[Field] = &[
     string_field!("path", latex_path),
@@ -432,6 +356,7 @@ const TELEMETRY: &[Field] = &[bool_field!("enabled", telemetry_enabled)];
 /// `vim` 一节。
 const VIM: &[Field] = &[
     bool_field!("enabled", vim_enabled),
+    bool_field!("helix", vim_helix),
     Field {
         key: "clipboard",
         hint: Hint::String,
@@ -875,6 +800,8 @@ pub(super) mod hosts;
 use hosts::{hosts_json, read_env, read_hosts, read_trimmed};
 mod keyboard;
 use keyboard::KEYBOARD;
+mod markdown;
+use markdown::MARKDOWN;
 mod network;
 use network::NETWORK;
 mod terminal;
@@ -962,6 +889,23 @@ const REMOTE: &[Field] = &[
             read_hosts(value, name, &mut config.remote_hosts, problems)
         },
         write: |config| hosts_json(&config.remote_hosts),
+    },
+    Field {
+        key: "ignoreRecentHosts",
+        hint: Hint::Array,
+        read: |config, value, name, problems| {
+            if let Some(items) = read_string_array(value, name, problems) {
+                config.remote_ignore_recent_hosts = items
+                    .into_iter()
+                    .map(|item| item.trim().to_owned())
+                    .filter(|item| !item.is_empty())
+                    .collect();
+            }
+        },
+        write: |config| {
+            (!config.remote_ignore_recent_hosts.is_empty())
+                .then(|| string_array_json(&config.remote_ignore_recent_hosts))
+        },
     },
 ];
 

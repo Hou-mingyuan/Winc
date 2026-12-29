@@ -22,9 +22,15 @@ impl App {
     pub(in crate::app) fn run_action(&mut self, action: Action) -> bool {
         use Action::*;
 
+        if matches!(action, Copy | Cut | Paste | SelectAll | Undo | Redo)
+            && self.canvas_edit(action)
+        {
+            return true;
+        }
         if !self.action_available(action) {
             return false;
         }
+        self.vim_commit_insert_prefix();
         // 就地重命名期间，编辑名称的命令由 `run` 限制在名称之内，其余命令先确认重命名。
         if self.lsp_renaming() && !renames_inline(action) {
             self.commit_lsp_rename();
@@ -146,7 +152,7 @@ impl App {
             Settings => self.open_settings(),
             ExportSettings => self.pick(Pick::ExportSettings),
             OpenConfigFile => self.open_global_config(),
-            OpenProjectConfigFile => self.open_project_config(),
+            OpenProjectConfigFile => self.open_project_config(None),
             ImportSettings => self.pick(Pick::ImportSettings),
             ReleaseNotes => self.open_release_notes(crate::release_notes::Scope::All),
             RecentNotices => self.open_notice_history(),
@@ -413,7 +419,7 @@ impl App {
             }
             DuplicateLineOrSelection => editing(self, Command::Duplicate),
             JoinLines => editing(self, Command::JoinLines),
-            ExpandSelection => editing(self, Command::ExpandSelection),
+            ExpandSelection => self.expand_selection(),
             ShrinkSelection => editing(self, Command::ShrinkSelection),
             SelectLine => editing(self, Command::SelectLine),
             AddCursorAbove => self.add_cursor_vertically(false),
@@ -513,6 +519,7 @@ impl App {
             Fix => self.fix_active(),
             CompareWithClipboard => self.compare_with_clipboard(),
             CompareWithSaved => self.compare_with_saved(),
+            CompareOpenTabs => self.compare_open_tabs(),
 
             // 日志里 `⌘F` 是提交筛选输入框，不进入分支、标签搜索。
             Find if self.log_find_target() => {

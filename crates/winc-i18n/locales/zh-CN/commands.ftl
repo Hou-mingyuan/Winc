@@ -233,6 +233,7 @@ cmd-format-selection = 格式化所选内容
 cmd-fix = 修复问题
 cmd-compare-with-clipboard = 与剪贴板比较
 cmd-compare-with-saved = 与已保存的版本比较
+cmd-compare-open-tabs = 比较已打开的标签
 cmd-find = 查找
 cmd-replace = 替换
 cmd-find-next = 查找下一个
@@ -519,7 +520,7 @@ cmd-cli-plugin-import-converted = 已写入 { $path }：{ $snippets } 个代码�
 ## 「快捷键」页：命令的生效范围和分组
 
 cmd-when-editor = 编辑区
-cmd-when-markdown = Markdown 预览
+cmd-when-markdown = Markdown 编辑
 cmd-when-editor-or-find = 编辑区、查找栏
 cmd-when-replace-input = 替换框
 cmd-when-panel = 搜索视图

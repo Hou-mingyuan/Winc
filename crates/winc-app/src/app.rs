@@ -44,6 +44,7 @@ pub(crate) use diff::{DIFF_TEXT_PAD, DiffParts, DiffTarget, HunkKind, diff_parts
 pub use editor::PromptKind;
 pub use editor::conflict::{ConflictAction, OverwriteChoice};
 pub use editor::editing::BraceKey;
+pub use editor::find::SearchHistorySource;
 pub use editor::folding::FoldMotion;
 pub(crate) use editor::folding::fold_column;
 pub use editor::format::{FormatState, ToolAnswer};
@@ -186,10 +187,10 @@ pub enum UserEvent {
     BrowserOpened(std::io::Result<()>, bool),
     /// 后台检查远端终端链接是否为目录的结果。
     TerminalLinkResolved(PathBuf, bool),
-    /// 后台准备远端项目配置文件（`.winc/config.json`）的结果：成功时指示是否为新建，失败时为原因。
-    ProjectConfigReady(PathBuf, Result<bool, String>),
     /// 全局搜索产生了新结果，或已搜索完成。
     Searched,
+    /// 要复制或在编辑器中打开的搜索结果已读完原文。
+    SearchExported,
     /// 快速打开的文件索引已建好。
     Indexed,
     /// macOS 上按下 ⌘Q（或程序坞中的「退出」）。
@@ -465,6 +466,10 @@ pub enum UserEvent {
     GitSwitchBranch(winc_editor::git::Branch, bool),
     /// 确认框中确认强制推送当前分支。
     GitForcePush,
+    /// 推送被拒绝后选择了拉取方式，`true` 为变基。拉取后重试这次推送。
+    GitPullAndPush(Arc<winc_editor::git::RejectedPush>, bool),
+    /// 取消拉取，显示原来的推送错误。
+    GitPushCanceled(String),
     /// 确认框中确认推送对话框的强制推送。
     GitForcePushDialog,
     /// 新增 TODO 的确认框：仍然提交（`true`）或取消。
@@ -481,10 +486,8 @@ pub enum UserEvent {
     GitOutput,
     /// 正在进行的克隆报告了新的进度。
     GitProgress,
-    /// 提示框中确认提交已勾选的文件并推送；为 `true` 时提示框说明过要暂存全部更改。
-    GitCommitAndPush(bool),
-    /// 「提交并同步」的提示框确认了；参数同上。
-    GitCommitAndSync(bool),
+    /// 对已列出目标的「提交并推送」或「提交并同步」作出选择。
+    GitCommitPushConfirmed(bool),
     /// 提示框中确认撤销上一次提交。
     GitUndoCommit,
     /// 后台已取得某个文件在 `HEAD` 中的内容（行号栏改动标记的基准）。
@@ -637,12 +640,9 @@ enum Drag {
     SettingsCard {
         grab: (f32, f32),
     },
-    /// 拖动在文件中查找的对话框的标题行；`grab` 是按下处相对对话框左上角的位置。
-    SearchDialog {
-        grab: (f32, f32),
-    },
-    /// 拖动在文件中查找的对话框的边缘：拖动的边、按下的位置和按下时对话框的位置。
-    SearchDialogEdge {
+    /// 拖动浮窗。(0, 0) 移动标题栏，其他值指定边或角。位置和尺寸均以按下时为准。
+    Floating {
+        panel: workspace::floating::Panel,
         edge: (i8, i8),
         from: (f32, f32),
         rect: Rect,
@@ -831,6 +831,10 @@ enum Drag {
     DiffSplit {
         start_x: f32,
         start_left: f32,
+    },
+    /// 拖动调用树与预览之间的分隔线，保留按下点相对分隔线的横向偏移。
+    CallDivider {
+        grab: f32,
     },
     /// 拖动日志列表里作者一列的左边缘：按下时的横坐标、作者一列当时的宽度。
     LogColumn {
@@ -1259,6 +1263,7 @@ impl App {
             UserEvent::Counted => self.poll_words(),
             UserEvent::BackedUp => self.collect_backups(false),
             UserEvent::Replaced => self.poll_replace_all(),
+            UserEvent::SearchExported => self.poll_search_export(),
             UserEvent::Wrapped => self.poll_wraps(),
             UserEvent::Compared => self.poll_compares(),
             UserEvent::FilesCompared => self.poll_file_compares(),

@@ -187,7 +187,7 @@ pub(super) fn keep_long_names_in_place(app: &mut App, frame: &mut Frame<'_>) {
         let row = workspace::sidebar::overflow_row(app, index);
         if workspace::sidebar::tree_name_cut(app, frame, entry, row) {
             let mut text = (app.relative_path(&entry.path)).unwrap_or_else(|| entry.name.clone());
-            if let Some(details) = app.tree_details_of(index) {
+            if let Some(details) = workspace::sidebar::tree_details(app, index) {
                 text = format!("{text}\n{details}");
             }
             tip = Some((row, text));
@@ -211,13 +211,15 @@ pub(super) fn keep_long_names_in_place(app: &mut App, frame: &mut Frame<'_>) {
     app.hits.name_tip = tip;
 }
 
-/// 返回鼠标所在的文件树中文件的详情（设置 `tree.showDetails` 打开时）：对着这一行，文字是大小和
-/// 修改时间。
+/// 返回鼠标所在的文件树行及其文件详情或仓库摘要。
 fn tree_tip(app: &App) -> Option<(Rect, String)> {
     let Hover::TreeRow(index) = app.pointer.hover else {
         return None;
     };
-    Some((app.hits.tree_hovered?, app.tree_details_of(index)?))
+    Some((
+        app.hits.tree_hovered?,
+        workspace::sidebar::tree_details(app, index)?,
+    ))
 }
 
 /// 返回鼠标所在按钮（查找条、文件树、侧栏、预览切换、格式工具栏等）的提示：对着的范围和文字；
@@ -231,6 +233,7 @@ fn button_tip(app: &App) -> Option<(Rect, String)> {
         Hover::Search(button) => (app.layout.search_parts().rect(button), button.label()),
         Hover::TreeTool(tool) => match app.hits.tree_tools.iter().find(|(_, t)| *t == tool) {
             Some(&(button, _)) => {
+                let tool = app.tree_tool(tool);
                 let action = match tool {
                     winc_layout::TreeTool::NewFile => Some(Action::NewFileInCurrentFolder),
                     winc_layout::TreeTool::CollapseAll => Some(Action::CollapseAllFolders),
@@ -391,21 +394,31 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
             LogPill::Path => &view.query.paths,
             _ => &[],
         };
-        let text = if (2..=5).contains(&values.len()) {
-            values
-                .iter()
-                .map(|s| pill.label(s))
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else if pill == LogPill::Repo && (2..=5).contains(&view.repositories.len()) {
-            view.repositories
-                .iter()
-                .map(|r| app.log_repository_name(r))
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            git::log::pill_value(app, view, pill)
-        };
+        let text =
+            if pill == LogPill::Branch && (1..=5).contains(&view.query.repository_branches.len()) {
+                view.query
+                    .repository_branches
+                    .iter()
+                    .map(|(root, reference)| {
+                        format!("{reference} · {}", app.log_repository_title(root))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if (2..=5).contains(&values.len()) {
+                values
+                    .iter()
+                    .map(|s| pill.label(s))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if pill == LogPill::Repo && (2..=5).contains(&view.repositories.len()) {
+                view.repositories
+                    .iter()
+                    .map(|r| app.log_repository_title(r))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                git::log::pill_value(app, view, pill)
+            };
         return Some((rect, text));
     }
     Some(match app.pointer.hover {
@@ -453,8 +466,8 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
         // 分支面板中分支行左侧的收藏星标按钮。
         Hover::Log(target @ crate::app::git::log::LogTarget::StarBranch(i)) => {
             let hit = app.hits.log.iter().find(|(_, t)| *t == target)?;
-            let branch = app.git.branches.get(app.log_branch_index(i)?)?;
-            let tip = if app.is_favorite_branch(branch) {
+            let rows = app.log_branch_rows();
+            let tip = if app.log_branch_starred(rows.get(i)?) {
                 t!("git-branch-unfavorite")
             } else {
                 t!("git-branch-favorite")
@@ -494,13 +507,17 @@ fn log_tip(app: &App) -> Option<(Rect, String)> {
                 .iter()
                 .find(|(_, t)| *t == LogTarget::BranchRow(i));
             let rows = app.log_branch_rows();
-            let name = match rows.get(i) {
-                Some(BranchRow::Branch { index, .. }) => {
-                    app.git.branches.get(*index).map(|b| b.name.clone())
+            let row = rows.get(i)?;
+            let name = match row {
+                crate::app::git::log::LogBranchRow::Repository { root, error, .. } => {
+                    Some(error.clone().unwrap_or_else(|| root.display().to_string()))
                 }
-                Some(BranchRow::Tag(index)) => app.git.tags.get(*index).cloned(),
-                Some(BranchRow::Folder { path, .. }) => Some(path.clone()),
-                _ => None,
+                crate::app::git::log::LogBranchRow::Item { row: item, .. } => match item {
+                    BranchRow::Branch { .. } => app.log_branch(row).map(|b| b.name.clone()),
+                    BranchRow::Tag(index) => app.log_refs(row.root()).1.get(*index).cloned(),
+                    BranchRow::Folder { path, .. } => Some(path.clone()),
+                    _ => None,
+                },
             };
             match (hit, name) {
                 (Some(&(rect, _)), Some(name)) => (rect, name),
@@ -664,6 +681,18 @@ pub(super) fn draw_instant_tip(app: &App, frame: &mut Frame<'_>, anchor: Rect, l
     );
 }
 
+/// 设置项的提示在图标上方居中，左缘不超出设置分组。
+pub(super) fn draw_field_tip(app: &App, frame: &mut Frame<'_>, anchor: Rect, label: &str) {
+    draw_tip_card(
+        app,
+        frame,
+        anchor,
+        label,
+        crate::app::animation::TipPlace::AboveEnd,
+        (None, None),
+    );
+}
+
 /// 绘制一张常规悬停提示，给出 `icon` 时画在第一行文字之前。
 fn draw_tip_card(
     app: &App,
@@ -693,7 +722,11 @@ fn draw_tip_card(
     let key_w = key.map_or(0.0, |k| 16.0 + frame.measure(Font::ui(size), k));
     // 提示宽度不超过 `TOOLTIP_MAX_WIDTH`，也不超出窗口（左右各留 4 逻辑像素边距）；
     // 文字区再减去左右各 10 逻辑像素的内边距。
-    let max_width = TOOLTIP_MAX_WIDTH.min(app.layout.window.w - 8.0);
+    let mut max_width = TOOLTIP_MAX_WIDTH.min(app.layout.window.w - 8.0);
+    let above = place == crate::app::animation::TipPlace::AboveEnd;
+    if above {
+        max_width = max_width.min(360.0);
+    }
     let icon_w = if icon.is_some() { TIP_ICON } else { 0.0 };
     let room = max_width - 20.0 - icon_w;
     let lines = tip_lines(name, room, key_w, |piece| {
@@ -713,7 +746,7 @@ fn draw_tip_card(
         app,
         button,
         place,
-        (false, app.layout.window),
+        (above, app.layout.window),
         width,
         height,
     );
@@ -801,6 +834,7 @@ fn tip_rect(
         // 对着一行时文字从鼠标处开始，对着按钮时居中。
         let x = match place {
             TipPlace::Pointer => button.x - 10.0,
+            TipPlace::AboveEnd => (button.right() - width / 2.0).max(button.x),
             _ => button.x + (button.w - width) / 2.0,
         };
         let right = (app.layout.window.right() - width - 4.0).max(4.0);

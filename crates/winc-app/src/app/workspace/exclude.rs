@@ -228,6 +228,7 @@ impl App {
 
     /// 排除规则变化后重新列出文件树、快速打开的文件表和搜索结果。
     fn relist_excluded(&mut self) {
+        self.panels.tree.scans.cancel_fetches();
         self.rescan_tree(|_| {});
         self.picker_invalidate();
         if !self.panels.global.query.text().is_empty() {
@@ -238,11 +239,15 @@ impl App {
         }
     }
 
-    /// 保存了文档 `id` 之后：它是某个打开的目录的项目配置时重新登记规则。
+    /// 保存了文档 `id` 之后：项目文件更新监视开关，目录的项目配置重新登记规则。
     pub(in crate::app) fn exclude_file_saved(&mut self, id: DocumentId) {
         let Some(path) = self.editor.document(id).and_then(|doc| doc.path.clone()) else {
             return;
         };
+        if self.editor.workspace.as_ref().and_then(|ws| ws.project()) == Some(&path) {
+            self.project_watch_saved(&path);
+            return;
+        }
         self.project_config_changed(&path);
     }
 

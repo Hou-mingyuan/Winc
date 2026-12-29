@@ -137,7 +137,7 @@ impl App {
             }
         }
         // 其中的仓库不再属于这个窗口；正在看的是其中之一时换到剩下的第一个。
-        self.git.repositories.retain(|repo| !repo.starts_with(path));
+        self.retain_git_repositories(|repo| !repo.starts_with(path));
         if (self.git.root.as_deref()).is_some_and(|root| root.starts_with(path)) {
             let next = self.git.repositories.first().cloned();
             self.git_set_root(next);
@@ -256,6 +256,7 @@ impl App {
     /// 附加目录或项目名称变化后：重新监视，写回项目文件，记录现场和最近列表，重新读取运行配置，
     /// 更新窗口标题并重新布局。
     pub(in crate::app) fn folders_changed(&mut self) {
+        self.panels.tree.scans.cancel_fetches();
         self.prune_config_problems();
         self.refresh_exclude();
         self.watch_extra_folders();
@@ -284,7 +285,7 @@ impl App {
             .and_then(|file| super::project::project_folders(file).ok())
             .filter(|project| project.root == session.folder);
         if let Some(project) = project {
-            self.load_project(&project);
+            self.apply_project(&project);
             return;
         }
         let mut skipped = Vec::new();
@@ -354,6 +355,7 @@ impl App {
             for extra in self.extra_folders() {
                 self.detach_folder(&extra);
             }
+            self.set_project_watch(None);
             self.folders_changed();
             return;
         }
